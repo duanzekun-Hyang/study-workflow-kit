@@ -1,0 +1,1 @@
+<% await tp.user.open_claude(tp) %>

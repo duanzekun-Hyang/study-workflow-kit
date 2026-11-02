@@ -1,0 +1,151 @@
+/**
+ * 划线提问（Templater 用户脚本）  快捷键建议：Ctrl+Shift+A
+ * 选中文字 → 选择提问方式 → 选中文字立刻变成链接 → AI（Claude / Codex / DeepSeek）在后台回答，自动写入回答页
+ * 回答页保存位置：当前笔记所属学习项目（向上找到 CLAUDE.md 的文件夹）/问答/
+ */
+const path = require('path');
+
+// 个人设置在库根目录的「学习设置.md」（学习助手第一次运行时自动生成），这里只读取；调用 AI 的部分在 Scripts/lib_ai.js
+const os = require('os');
+function loadAI(app) {
+  const tpl = app.plugins && app.plugins.plugins && app.plugins.plugins['templater-obsidian'];
+  const folder = (tpl && tpl.settings && tpl.settings.user_scripts_folder) || 'Scripts';
+  const file = path.join(app.vault.adapter.getBasePath(), folder, 'lib_ai.js');
+  try { delete require.cache[require.resolve(file)]; } catch (_) {}
+  return require(file);
+}
+function loadSettings(app) {
+  const AI = loadAI(app);
+  const f = app.vault.getAbstractFileByPath('学习设置.md');
+  const fm = f ? ((app.metadataCache.getFileCache(f) || {}).frontmatter || {}) : {};
+  const s = { ...AI.readAISettings(fm), askModel: 'haiku', AI };
+  if (fm['划线提问模型'] !== undefined) s.askModel = fm['划线提问模型'] || '';
+  return s;
+}
+const QA_FOLDER = '问答';
+const TIMEOUT_MINUTES = 5;
+
+const PROJECT_MARK = 'CLAUDE.md';
+const PLACEHOLDER = '⏳ AI 正在回答，请稍候……（完成后这里会自动替换成回答）';
+
+const MODES = [
+  { label: '🧩 我缺哪些前置知识？', name: '前置知识',
+    ask: '这段我看不懂。先不要直接解释它，请指出理解它需要哪些前置知识、我最可能缺的是哪一块，每项用一两句话说明，最后给我一个自查小问题（不给答案）。' },
+  { label: '📝 给我一个完整例题', name: '例题示范',
+    ask: '请围绕这段内容给一个完整的例题示范：题目（或操作场景）、逐步过程、每一步的理由；最后给一道类似的练习题（不给答案）。' },
+  { label: '💡 通俗解释这段话', name: '通俗解释',
+    ask: '请用通俗易懂的方式解释这段内容，可以用一个生活中的类比；最后用一句话概括要点。' },
+  { label: '❓ 自由提问…', name: '自由提问', ask: null },
+];
+
+function findProjectDir(app, startDir) {
+  let dir = !startDir || startDir === '/' ? '' : startDir;
+  for (;;) {
+    const mark = dir ? `${dir}/${PROJECT_MARK}` : PROJECT_MARK;
+    if (app.vault.getAbstractFileByPath(mark)) return dir;
+    if (!dir) return null;
+    const i = dir.lastIndexOf('/');
+    dir = i === -1 ? '' : dir.slice(0, i);
+  }
+}
+
+function pickContext(content, selection, radius = 2500) {
+  const i = content.indexOf(selection);
+  if (i === -1) return content.slice(0, radius * 2);
+  return content.slice(Math.max(0, i - radius), Math.min(content.length, i + selection.length + radius));
+}
+
+function safeName(text) {
+  const s = text
+    .replace(/[\\/:*?"<>|#^\[\]$`%\r\n\t]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 30)
+    .replace(/[. ]+$/, '');
+  return s || '提问';
+}
+
+function runClaude(prompt, cwd, S) {
+  return S.AI.run(S, prompt, cwd, { edit: false, minutes: TIMEOUT_MINUTES, model: S.askModel });
+}
+
+async function ask_claude(tp) {
+  const app = tp.app || window.app;
+  const { Notice } = tp.obsidian;
+
+  const selection = tp.file.selection();
+  if (!selection || !selection.trim()) {
+    new Notice('请先选中要提问的文字（需要在编辑模式或实时预览下）');
+    return '';
+  }
+
+  const idx = await tp.system.suggester(MODES.map((m) => m.label), MODES.map((_, i) => i), false, '选择提问方式（Esc 取消）');
+  if (idx === null || idx === undefined) return selection;
+  const mode = MODES[idx];
+  let question = mode.ask;
+  if (!question) {
+    const input = await tp.system.prompt('想问什么？', '');
+    if (input === null || input === undefined || !input.trim()) return selection;
+    question = input.trim();
+  }
+
+  let S;
+  try { S = loadSettings(app); } catch (e) { new Notice('❌ 读取设置或 Scripts/lib_ai.js 失败：' + e.message, 10000); return selection; }
+  const vaultBase = app.vault.adapter.getBasePath();
+  let projectDir = findProjectDir(app, tp.file.folder(true));
+  if (projectDir === null) {
+    new Notice('这篇笔记不在学习项目里（向上找不到 CLAUDE.md），回答会存到库根目录的「问答」文件夹', 6000);
+    projectDir = '';
+  }
+  const saveFolder = projectDir ? `${projectDir}/${QA_FOLDER}` : QA_FOLDER;
+  const cwd = path.join(vaultBase, projectDir);
+
+  if (!app.vault.getAbstractFileByPath(saveFolder)) await app.vault.createFolder(saveFolder);
+  const base = `${saveFolder}/${safeName(selection)} ${tp.date.now('YYYYMMDD-HHmmss')}`;
+  let filePath = base;
+  for (let n = 2; app.vault.getAbstractFileByPath(`${filePath}.md`); n++) filePath = `${base}-${n}`;
+
+  const sourcePath = tp.file.path(true).replace(/\.md$/i, '');
+  const yamlLink = `[[${sourcePath}|${tp.file.title}]]`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const quoted = selection.split('\n').map((l) => '> ' + l).join('\n');
+  const file = await app.vault.create(`${filePath}.md`, [
+    '---', 'type: 提问', `mode: ${mode.name}`, `source: "${yamlLink}"`,
+    `created: ${tp.date.now('YYYY-MM-DD HH:mm')}`, 'reviewed: false', '---',
+    '## 原文', quoted, '', '## 问题', question, '', `## ${S.AI.label(S)} 的回答`, PLACEHOLDER, '',
+  ].join('\n'));
+
+  const prompt = [
+    '【划线提问】',
+    '我正在 Obsidian 里学习这个项目，对下面选中的内容有疑问。请用中文回答。',
+    '规则：',
+    '- 这是一次划线提问：只回答问题，不要修改任何文件，不要更新进度。',
+    '- 如有需要，可以阅读本项目里的 CLAUDE.md、进度.md、路线图.md、资料/、章节/ 和 问答/ 来理解背景。',
+    '- 直接输出回答正文（Obsidian 兼容的 Markdown，公式用 $...$），不要寒暄或开场白；小标题最多用 ###。',
+    '',
+    `来源笔记：${sourcePath}`,
+    '', '来源笔记上下文（节选）：', '"""', pickContext(tp.file.content || '', selection), '"""',
+    '', '我选中的内容：', '"""', selection, '"""',
+    '', `我的问题（${mode.name}）：${question}`,
+  ].join('\n');
+
+  const fill = (text) =>
+    app.vault.process(file, (c) => (c.includes(PLACEHOLDER) ? c.replace(PLACEHOLDER, () => text) : `${c}\n\n${text}\n`));
+
+  new Notice(`已提问，${S.AI.label(S)} 正在后台回答…`, 4000);
+  runClaude(prompt, cwd, S)
+    .then(async (answer) => { await fill(answer); new Notice(`✅ 已回答：${path.basename(filePath)}`, 6000); })
+    .catch(async (e) => {
+      const msg = [`> [!error] 调用 ${S.AI.label(S)} 失败`, '> ' + String(e.message).replace(/\n/g, '\n> '), '>',
+        '> 排查方法见「学习工作流使用说明」。排查后删掉这篇笔记，在原文里重新选中这段文字再问一次。'].join('\n');
+      try { await fill(msg); } catch (_) {}
+      new Notice(`❌ 调用 ${S.AI.label(S)} 失败：` + e.message, 10000);
+    });
+
+  const lead = selection.match(/^\s*/)[0];
+  const trail = selection.match(/\s*$/)[0];
+  const core = selection.trim();
+  const plain = !/[\[\]|\n`$]/.test(core) && core.length <= 80;
+  return plain ? `${lead}[[${filePath}|${core}]]${trail}` : `${selection} [[${filePath}|❓]]`;
+}
+
+module.exports = ask_claude;

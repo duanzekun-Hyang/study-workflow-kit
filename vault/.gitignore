@@ -1,0 +1,11 @@
+# Obsidian 自己的界面状态，每台设备不同，不同步
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/cache
+# 回收站
+.trash/
+# 原始书籍文件太大，不进 Git（转换后的 Markdown 会同步）
+**/资料/原书/
+# 系统垃圾文件
+.DS_Store
+Thumbs.db
