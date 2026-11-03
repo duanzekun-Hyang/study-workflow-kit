@@ -21,7 +21,7 @@ const BACKENDS = {
 // 设置项：中文键 → 内部名、默认值
 const AI_KEYS = {
   AI后端: ['backend', 'claude'],
-  claude路径: ['claudePath', path.join(os.homedir(), '.local', 'bin', WIN ? 'claude.exe' : 'claude')],
+  claude路径: ['claudePath', WIN ? '%USERPROFILE%\\.local\\bin\\claude.exe' : path.join(os.homedir(), '.local', 'bin', 'claude')],
   codex路径: ['codexPath', 'codex'],
   codex模型: ['codexModel', ''],
   codex快速模型: ['codexFastModel', ''],
@@ -32,7 +32,7 @@ const AI_KEYS = {
 };
 const AI_HELP = [
   '- **AI后端**：claude / codex / deepseek 三选一，改完立即生效（不用重启 Obsidian）',
-  '- **claude路径**：claude 程序的位置（PowerShell 里运行 `where.exe claude` 可查）。deepseek 后端也用它',
+  '- **claude路径**：claude 程序的位置（PowerShell 里运行 `where.exe claude` 可查）。可以写 `%USERPROFILE%` 这样的环境变量；找不到时会自动在常见位置找。deepseek 后端也用它',
   '- **codex路径**：codex 程序的位置，一般保持 codex 即可（`where.exe codex` 可查）',
   '- **codex模型 / codex快速模型**：留空 = Codex 默认模型；快速模型用于划线提问等轻任务',
   '- **deepseek接口**：Anthropic 兼容接口地址。换成 Kimi、智谱等的兼容地址也能用',
@@ -73,6 +73,58 @@ function apiEnv(s) {
   };
 }
 
+// ---------- 找程序：换电脑时用户名不同，写死的路径会失效（v3.6） ----------
+// 路径里可以写 %USERPROFILE% 这样的环境变量；设置的路径找不到时，自动试几个常见位置和 where.exe
+const expandEnv = (p) => String(p || '').replace(/%([^%]+)%/g, (m, k) => process.env[k] || process.env[k.toUpperCase()] || m);
+function findClaude(s) {
+  const tried = [expandEnv(s.claudePath), path.join(os.homedir(), '.local', 'bin', WIN ? 'claude.exe' : 'claude')];
+  if (WIN && process.env.APPDATA) tried.push(path.join(process.env.APPDATA, 'npm', 'claude.cmd'));
+  for (const p of tried) { try { if (p && fs.existsSync(p)) return p; } catch (_) {} }
+  if (global.__studyClaudeWhere !== undefined) return global.__studyClaudeWhere;
+  let found = null;
+  try {
+    const out = require('child_process').execFileSync(WIN ? 'where.exe' : 'which', ['claude'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    found = out.split(/\r?\n/).map((x) => x.trim()).find((x) => x && fs.existsSync(x)) || null;
+  } catch (_) {}
+  global.__studyClaudeWhere = found;
+  return found;
+}
+/** 检查当前后端的程序能不能找到：找到返回 null（顺便把找到的路径写进 s），找不到返回一句说明 */
+function resolveProgram(s) {
+  if (s.backend === 'codex') return null;   // codex 一般在 PATH 里，找不到时调用会给出明确提示
+  const p = findClaude(s);
+  if (p) { s.claudePath = p; return null; }
+  return `找不到 Claude Code 程序（学习设置里的 claude路径：${s.claudePath}）。在 PowerShell 运行 where.exe claude，把结果填进去`;
+}
+
+// ---------- 输出清理：去掉 Claude Code「讲解型输出风格」的 Insight 块（v3.6） ----------
+function cleanOutput(text) {
+  return String(text || '').replace(/^[ \t]*`?[★✶✻✦]\s*Insight[^\n]*\n[\s\S]*?\n[ \t]*`?[─━-]{8,}`?[ \t]*(?:\n|$)/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ---------- 额度用完 / 限流：给出明确提示，不当成普通故障（v3.6） ----------
+const QUOTA_RE = /usage limit|limit reached|rate.?limit|too many requests|\b429\b|quota|exceeded your|insufficient[_ ]?(balance|quota)|credit balance|余额不足|额度/i;
+// 正常退出时只认很明确的额度提示（讲 Linux 磁盘配额 quota 的正常回答不能被误判）
+const QUOTA_STRONG_RE = /usage limit reached|limit reached\s*[∙·|]|hour limit reached|weekly limit reached|\|\d{10}\s*$/i;
+function quotaError(s, text, strong) {
+  const t = String(text || '');
+  if (!(strong ? QUOTA_STRONG_RE : QUOTA_RE).test(t)) return null;
+  let when = '';
+  const epoch = t.match(/\|(\d{10})\b/);
+  if (epoch) { const d = new Date(Number(epoch[1]) * 1000); when = `大约 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 恢复。`; }
+  else { const r = t.match(/resets?\s+(?:at\s+)?([^\n.∙·]{1,40})/i); if (r) when = `恢复时间：${r[1].trim()}。`; }
+  const e = new Error(`${label(s)} 的额度用完了（或请求太频繁）。${when}这段时间可以：① 先读讲义、写总结、做实操（不需要 AI）；② 在 学习设置.md 把 AI后端 临时换成别的。原始信息：${t.trim().slice(0, 160)}`);
+  e.code = 'QUOTA';
+  return e;
+}
+
+function quietSettingsFile() {
+  try {
+    const f = path.join(os.tmpdir(), 'study-ai-quiet-settings.json');
+    if (!fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify({ outputStyle: 'default' }), 'utf8');
+    return f;
+  } catch (_) { return null; }
+}
 /** 生成一次后台调用的命令行。model 用 Claude 的叫法（haiku = 快速；空 = 默认），这里翻译成各后端自己的模型。 */
 function buildCall(s, { edit = true, model = '' } = {}) {
   if (s.backend === 'codex') {
@@ -84,6 +136,9 @@ function buildCall(s, { edit = true, model = '' } = {}) {
     return { cmd: s.codexPath || 'codex', args, env: {} };
   }
   const args = ['-p'];
+  // 后台调用固定用默认输出风格：你在终端里设置的「讲解型」风格会在输出里加 Insight 块，写进笔记会打乱格式
+  const st = quietSettingsFile();
+  if (st) args.push('--settings', st);
   if (model) args.push('--model', model);
   if (edit) args.push('--permission-mode', 'acceptEdits', '--allowedTools', 'WebSearch', 'WebFetch');
   return { cmd: s.claudePath, args, env: s.backend === 'deepseek' ? apiEnv(s) : {} };
@@ -97,6 +152,7 @@ const q = (a) => (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
 function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
   return new Promise((resolve, reject) => {
     let call;
+    if (s.backend !== 'codex') { const miss = resolveProgram(s); if (miss) return reject(new Error(miss)); }
     try { call = buildCall(s, { edit, model }); } catch (e) { return reject(e); }
     const shell = needShell(call.cmd);
     let child;
@@ -120,10 +176,14 @@ function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
       const text = out.trim();
       if (code !== 0 && !text) {
         const tail = err.trim().split('\n').slice(-15).join('\n');
-        return reject(new Error(tail || `${label(s)} 退出码 ${code}`));
+        return reject(quotaError(s, tail) || new Error(tail || `${label(s)} 退出码 ${code}`));
       }
+      // 额度用完时 Claude Code 会把提示打印在标准输出里，不能当成回答写进笔记
+      const q = code !== 0 ? quotaError(s, text) : text.length < 400 ? quotaError(s, text, true) : null;
+      if (q) return reject(q);
+      if (code !== 0 && text.length < 400) return reject(new Error(text));
       if (!text) return reject(new Error(`${label(s)} 没有返回内容`));
-      resolve(text);
+      resolve(cleanOutput(text));
     });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt, 'utf8');
@@ -153,5 +213,5 @@ function terminalLauncher(s) {
 
 // Templater 要求 Scripts 文件夹里每个文件都导出函数，所以导出一个函数并把工具挂在上面
 function lib_ai() { return 'lib_ai 是学习工作流的内部模块，不用直接调用'; }
-Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName });
+Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, cleanOutput, quotaError });
 module.exports = lib_ai;
