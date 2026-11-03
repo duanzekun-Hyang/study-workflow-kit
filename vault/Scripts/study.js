@@ -1,6 +1,8 @@
 /**
  * 学习助手 v3（Templater 用户脚本）  快捷键建议：Ctrl+Shift+S
- * 在 Obsidian 里完成整个学习流程：今日学习 → 开始新一课/章 → 实操验收 → 写总结 → 测验 → 复习 → 知识地图。
+ * 在 Obsidian 里完成整个学习流程：学习准备 → 路线图 → 开始新一课/章 → 实操验收 → 写总结 → 测验 → 复习 → 知识地图。
+ * 每一步都依赖前一步：开始之前先做「前置检查」，必须的条件没满足就拦下（🛑），建议的条件没满足就提醒（⚠️）。
+ * 练习环境（在哪台机器、怎么登录、用什么 shell、怎么验收）记在每个项目的「准备.md」里，脚本和 AI 都从那里读，不写死。
  * 菜单会根据当前打开的笔记，把最可能要做的操作排在第一位。
  * AI（Claude / Codex / DeepSeek，在「学习设置.md」里切换）在后台运行，只能修改当前学习项目文件夹里的文件。
  */
@@ -12,8 +14,8 @@ const { Buffer } = require('buffer');
 // 个人设置在库根目录的「学习设置.md」（第一次运行时自动生成，升级套件不会覆盖它）
 const SETTINGS_FILE = '学习设置.md';
 const os = require('os');
-const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '' };
-const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost' };
+const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '', checkShell: 'bash', reviewCap: 6, resumeDays: 3 };
+const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost', 每日复习上限: 'reviewCap', 中断提醒天数: 'resumeDays' };
 const S = { ...DEFAULTS };
 let AI = null;
 // 共用的 AI 后端模块（Scripts/lib_ai.js），每次重新加载，改了设置或升级套件后立即生效
@@ -31,11 +33,13 @@ const CHECK_HELP = [
   '  - `ssh`：按一下就从 Windows 通过 SSH 在服务器上跑，结果自动写回笔记。需要先配好密钥免密登录，并填 SSH主机',
   '  - `wsl`：练习环境是本机 WSL 时用，命令直接读写库里的文件',
   '- **SSH主机**：验收方式为 ssh 时用，例如 `ops@47.x.x.x`，或 `~/.ssh/config` 里的 Host 别名',
+  '- 这两项是**默认值**。每个学习项目的 `准备.md` 里也有「验收方式」「SSH主机」，填了就以项目里的为准（不同项目可以在不同的机器上练习）',
 ].join('\n');
 function normCheckMode(v) {
   const m = String(v || '').trim().toLowerCase();
   if (m === 'ssh') return 'ssh';
   if (m === 'wsl') return 'wsl';
+  if (m === '无' || m === 'none' || m === '不验收') return 'none';
   return 'paste';   // 粘贴 / paste / 空 / 写错了
 }
 const yamlLine = (k, v) => `${k}: ${typeof v === 'string' ? JSON.stringify(v) : v}`;
@@ -44,7 +48,7 @@ async function loadSettings(app) {
   const all = [...Object.entries(AI.AI_KEYS).map(([k, [, d]]) => [k, d]), ...Object.entries(KEYS).map(([k, v]) => [k, DEFAULTS[v]])];
   let f = app.vault.getAbstractFileByPath(SETTINGS_FILE);
   if (!f) {
-    f = await app.vault.create(SETTINGS_FILE, `---\n${all.map(([k, d]) => yamlLine(k, d)).join('\n')}\n---\n# 学习设置\n\n${AI.AI_HELP}\n- **项目文件夹**：新建的学习项目放在哪个文件夹下\n- **测验题数**：读后测验出几道题\n- **批改模型**：留空 = 默认模型；填 haiku = 用快速模型（各后端自动换成对应的快速模型）\n- **划线提问模型**：haiku = 快速模型；觉得回答不够好就改成 sonnet 或留空（= 默认模型）\n- **自动快照**：装了 Obsidian Git 时，AI 改文件前先自动提交一次\n${CHECK_HELP}\n\n升级学习工作流套件时不会覆盖这个文件；新版本增加的设置项会自动补到上面。\n`);
+    f = await app.vault.create(SETTINGS_FILE, `---\n${all.map(([k, d]) => yamlLine(k, d)).join('\n')}\n---\n# 学习设置\n\n${AI.AI_HELP}\n- **项目文件夹**：新建的学习项目放在哪个文件夹下\n- **测验题数**：读后测验出几道题\n- **批改模型**：留空 = 默认模型；填 haiku = 用快速模型（各后端自动换成对应的快速模型）\n- **划线提问模型**：haiku = 快速模型；觉得回答不够好就改成 sonnet 或留空（= 默认模型）\n- **自动快照**：装了 Obsidian Git 时，AI 改文件前先自动提交一次\n- **每日复习上限**：到期复习堆积时，一次「今日复习」最多复习几项（最早到期的先做，其余顺延到明天）\n- **中断提醒天数**：隔了几天没学，菜单最上面会出现「🧭 接上次的进度」\n${CHECK_HELP}\n\n升级学习工作流套件时不会覆盖这个文件；新版本增加的设置项会自动补到上面。\n`);
   }
   let fm = (app.metadataCache.getFileCache(f) || {}).frontmatter || {};
   const missing = all.filter(([k]) => !(k in fm));
@@ -55,6 +59,7 @@ async function loadSettings(app) {
   Object.assign(S, DEFAULTS, AI.readAISettings(fm));
   for (const [k, v] of Object.entries(KEYS)) if (fm[k] !== undefined && fm[k] !== null) S[v] = fm[k];
   S.quizQuestions = Number(S.quizQuestions) || 5;
+  S.reviewCap = Math.max(1, Number(S.reviewCap) || 6); S.resumeDays = Math.max(1, Number(S.resumeDays) || 3);
   S.gradeModel = S.gradeModel || ''; S.askModel = S.askModel || '';
   S.checkMode = normCheckMode(S.checkMode); S.sshHost = String(S.sshHost || '').trim();
   S.ai = AI.label(S);
@@ -62,7 +67,8 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.2';
+const VERSION = 'v3.3';
+const PREP_FILE = '准备.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
 const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
 const STUCK_RE = /^(卡住了|卡住|不会|没思路|看答案)/;
@@ -211,13 +217,427 @@ function runCardsReview(app, Notice) {
   app.commands.executeCommandById(id);
 }
 
+// ---------- 学习准备与前置检查 ----------
+// 学习流程是一条有依赖的链：准备（资料 + 练习环境）→ 路线图 → 新一课 → 实操验收 → 总结和测验 → 复习。
+// 后一步要用前一步的产出，前一步没做完就开始后一步，错误会被一路带下去（例如没记录终端是 sh，讲义和验收命令就会按 bash 写）。
+// 所以在关键的入口先做前置检查：
+//   🛑 必须（blocks）：不满足时后一步一定会出错 → 拦下，打开 准备.md 告诉你差什么
+//   ⚠️ 建议（warns）：不满足时能继续，但效果会打折 → 让你选「先补上」还是「继续」，选继续会记进学习日志，方便以后追溯
+const PREP_FIELDS = ['练习环境', '访问方式', '终端shell', '系统', '验收方式', '验收解释器', 'SSH主机', 'AI能否直接访问', '环境探测日期'];
+const PROBE_BEGIN = '=====STUDY-ENV-BEGIN=====';
+const PROBE_END = '=====STUDY-ENV-END=====';
+const PROBE_START = '<!-- 环境探测结果 -->';
+const PROBE_STOP = '<!-- 环境探测结果结束 -->';
+const isNone = (v) => /^(无|没有|不需要|none|-)?$/i.test(String(v || '').trim()) && String(v || '').trim() !== '';
+const isEmpty = (v) => !String(v === undefined || v === null ? '' : v).trim();
+const notShellEnv = (shell) => /powershell|pwsh|cmd/i.test(String(shell || ''));
+
+function buildPrepMd({ name, kind }) {
+  const skill = kind === 'skill';
+  const fm = {
+    练习环境: skill ? '' : '无', 访问方式: '', 终端shell: '', 系统: '', 验收方式: '', 验收解释器: 'bash',
+    SSH主机: '', AI能否直接访问: '否', 环境探测日期: '',
+  };
+  const items = skill
+    ? ['- [ ] 能用「访问方式」进入练习机器的终端 · 确认方法：在那个终端里执行 `whoami`，输出你的用户名']
+    : ['- [ ] 把书放进 资料/原书 并导入（Ctrl+Shift+S →「📥 导入书籍」）· 确认方法：进度.md 的进度表里有章节，资料/<书名>/目录.md 能打开',
+      '- [ ] 抽查导入质量（随便打开两章，看公式、表格、图片是否正常）· 可选'];
+  return `---
+type: 准备
+${Object.entries(fm).map(([k, v]) => yamlLine(k, v)).join('\n')}
+---
+# 学习准备：${name}
+
+> [!important] 为什么要先做这一步
+> 后面每一步都建立在这里的信息上：路线图按这个环境设计课程，讲义按这里记录的 shell 写命令，验收命令按这里的方式送到练习机器上运行。
+> 这里没写或写错，后面会一路错下去（例如以为终端是 bash，其实是 sh，命令就会报语法错误）。
+> 学习助手在「生成路线图」「开始新一课」之前会检查这个文件：🛑 必填的没填、到期的准备项没勾，就不让开始。
+
+## 一、环境档案（填在最上面的属性里）
+| 属性 | 填什么 | 例子 |
+|---|---|---|
+| 练习环境 | 在哪台机器上动手练习；纯读书、不需要动手就填「无」 | 阿里云 Ubuntu 26.04 服务器 / 本机 WSL Ubuntu / 无 |
+| 访问方式 | 你怎么进入这台机器的终端 | 阿里云 Workbench（浏览器终端）/ PowerShell 里 ssh / 本机终端 |
+| 终端shell | 那个终端默认的 shell。不确定就做「环境探测」，会自动填 | bash / sh（dash）/ zsh / powershell |
+| 系统 | 环境探测自动填 | Ubuntu 26.04 LTS |
+| 验收方式 | 技能模式的实操验收怎么跑：粘贴 / ssh / wsl / 无；留空 = 用 学习设置.md 里的 | 粘贴 |
+| 验收解释器 | 验收脚本用哪个 shell 运行，一般是 bash；练习机器上没有 bash 时填 sh | bash |
+| SSH主机 | 验收方式为 ssh 时填 | ops@47.x.x.x |
+| AI能否直接访问 | AI 能不能自己登录这台机器。不能的话，它只能根据你贴回来的输出判断 | 否 |
+| 环境探测日期 | 环境探测自动填；换了机器或登录方式后重新探测一次 | 2026-11-03 |
+
+## 二、环境探测（练习环境不是「无」时必做，约 1 分钟）
+1. Ctrl+Shift+S →「🧰 学习准备」→「🔍 复制环境探测命令」
+2. 在你**平时练习用的那个终端**里粘贴、回车（命令只读，不改任何东西）
+3. 把输出全部复制 → 回到 Obsidian，Ctrl+Shift+S →「🧰 学习准备」→「📥 粘贴环境探测结果」
+
+结果会写在下面，并自动填好 终端shell、系统、环境探测日期。探测的是**真实情况**，比凭印象填更可靠。
+
+${PROBE_START}
+（还没有探测）
+${PROBE_STOP}
+
+## 资料与版本
+> 资料（书、课程、视频、官方文档）是按某个软件版本写的，你练习用的环境可能是另一个版本，命令、界面、默认值就会对不上。
+> 每份资料一行；「一致吗」写 ✅ / ⚠️ 不一致 / ？ 不确定。⚠️ 的行，AI 写讲义时会按**你的环境版本**讲，并标出和资料不一样的地方；开始新一${skill ? '课' : '章'}前也会提醒你。
+> 导入书籍、生成路线图时 AI 会帮你补这张表，你确认后改。
+
+| 资料 | 资料的版本（版次 / 出版年 / 录制时间） | 资料基于的软件版本 | 我环境里的版本 | 一致吗 |
+|---|---|---|---|---|
+
+## 三、准备清单
+> 写法：\`- [ ] 要做什么 · 第 NN ${skill ? '课' : '章'}前 · 确认方法：……\`
+> - 没写「第 NN ${skill ? '课' : '章'}前」的项，开始第一${skill ? '课' : '章'}前就要完成；写了的，开始那一${skill ? '课' : '章'}前要完成。写了「可选」的项不会拦你。
+> - 做完、并按「确认方法」确认过，再勾上。${skill ? '生成路线图时，AI 会把课程需要的准备（要装的软件、要开的端口等）追加到这里。' : ''}
+
+${items.join('\n')}
+
+## 四、备注
+（环境的限制、不能动的服务、换过机器等写在这里。AI 写讲义和验收脚本时会参考。）
+`;
+}
+
+function parseFrontmatter(text) {
+  const m = String(text || '').replace(/\r/g, '').match(/^---\n([\s\S]*?)\n---/);
+  const fm = {};
+  if (!m) return fm;
+  for (const line of m[1].split('\n')) {
+    const kv = line.match(/^([^:#\s][^:]*):\s*(.*)$/);
+    if (!kv) continue;
+    let v = kv[2].trim();
+    if (/^".*"$/.test(v)) { try { v = JSON.parse(v); } catch (_) { v = v.slice(1, -1); } }
+    else if (/^'.*'$/.test(v)) v = v.slice(1, -1).replace(/''/g, "'");
+    fm[kv[1].trim()] = v;
+  }
+  return fm;
+}
+
+// 准备清单：- [ ] / - [x]；「第 NN 课前 / 章前」= 开始第 NN 课前要完成；没写 = 开始第一课前；「可选」不拦
+function parsePrepItems(text) {
+  return String(text || '').replace(/\r/g, '').split('\n').map((l) => l.match(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/)).filter(Boolean)
+    .map((m) => {
+      const due = m[2].match(/第\s*(\d+)\s*[课章节]前/);
+      return { done: m[1] !== ' ', text: m[2].trim(), due: due ? Number(due[1]) : 0, optional: /可选/.test(m[2]) };
+    });
+}
+
+async function readPrep(app, projectDir) {
+  const p = projectDir ? `${projectDir}/${PREP_FILE}` : PREP_FILE;
+  const text = await app.vault.adapter.read(p).catch(() => null);
+  if (text === null) return { exists: false, path: p, fm: {}, items: [] };
+  return { exists: true, path: p, text, fm: parseFrontmatter(text), items: parsePrepItems(text) };
+}
+
+// 给 AI 的一行环境说明（每个指令的开头都带上，AI 不用猜）
+function envLine(prep) {
+  if (!prep.exists) return '练习环境：本项目还没有 准备.md，不清楚练习环境。涉及命令时不要假设 shell 和机器，提醒我先完成「🧰 学习准备」。';
+  const f = prep.fm;
+  if (isNone(f.练习环境)) return '练习环境：无（纯阅读，不需要动手操作）。以 准备.md 为准。';
+  const v = (k) => (isEmpty(f[k]) ? '（未填）' : f[k]);
+  return `练习环境（以 准备.md「环境档案」为准）：${v('练习环境')}；访问方式：${v('访问方式')}；终端 shell：${v('终端shell')}；系统：${v('系统')}；验收方式：${v('验收方式') === '（未填）' ? '用学习设置里的默认值' : f.验收方式}；验收解释器：${f.验收解释器 || 'bash'}；AI 能否直接访问：${v('AI能否直接访问')}。`;
+}
+
+// 进度表的每一行：[[链接]] | 状态 | ...
+function parseProgressRows(text) {
+  const rows = [];
+  const re = /^\|\s*\[\[([^\]|]+)\]\]\s*\|\s*([^|]*?)\s*\|/gm; let m;
+  while ((m = re.exec(String(text || '')))) {
+    const base = m[1].split('/').pop();
+    const no = (base.match(/^(\d+)/) || [])[1];
+    rows.push({ link: m[1], status: m[2].trim(), no: no ? Number(no) : null, base });
+  }
+  return rows;
+}
+
+// 这次要学的是第几课 / 章：当前打开的是 章节/ 或 资料/ 里以序号开头的笔记就用它，否则取进度表里第一个「未开始」
+function targetUnitNo(projectDir, filePath, rows) {
+  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+  if (filePath && (filePath.startsWith(rel('章节/')) || filePath.startsWith(rel('资料/')))) {
+    const n = (filePath.split('/').pop().match(/^(\d+)/) || [])[1];
+    if (n) return Number(n);
+  }
+  const r = rows.find((x) => x.status === '未开始' && x.no !== null);
+  return r ? r.no : (rows.length ? null : 1);
+}
+
+async function checkResultOf(app, projectDir, no) {
+  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+  const nn = String(no).padStart(2, '0');
+  if (!(await app.vault.adapter.exists(rel(`实操/${nn}-check.sh`)))) return { hasScript: false };
+  const r = await app.vault.adapter.read(rel(`实操/${nn}-验收结果.md`)).catch(() => null);
+  if (r === null) return { hasScript: true, ran: false };
+  const m = r.match(/通过[：:]?\s*(\d+)\s*\/\s*(\d+)/);
+  return { hasScript: true, ran: true, pass: m ? Number(m[1]) : null, total: m ? Number(m[2]) : null };
+}
+
+// stage：'roadmap'（生成路线图前）、'next'（开始新一课前）、'check'（实操验收前）、'review'（总结→测验前）、'status'（只看）
+async function readiness(app, ctx, stage, opts = {}) {
+  const { projectDir, skill } = ctx;
+  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+  const U = skill ? '课' : '章';
+  const prep = ctx.prep || await readPrep(app, projectDir);
+  const blocks = [], warns = [];
+  const progress = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+  const rows = parseProgressRows(progress);
+  const unitNo = opts.unitNo !== undefined ? opts.unitNo : targetUnitNo(projectDir, ctx.filePath, rows);
+
+  // 第 1 层：准备（资料 + 练习环境）。路线图、讲义、验收都依赖它（检查总结只看笔记，不需要）
+  if (stage === 'review') { /* 跳过 */ } else if (!prep.exists) {
+    blocks.push(`还没有 [[${rel('准备')}]]：先选「🧰 学习准备 → 📋 打开准备清单」，会自动创建，然后填好环境档案`);
+  } else {
+    const f = prep.fm;
+    if (isEmpty(f.练习环境)) blocks.push(`环境档案的「练习环境」还没填（在哪台机器上练；纯读书填「无」）`);
+    else if (!isNone(f.练习环境)) {
+      if (isEmpty(f.访问方式)) blocks.push('环境档案的「访问方式」还没填（你怎么进入那台机器的终端，例如 Workbench 浏览器终端 / ssh）');
+      if (isEmpty(f.终端shell)) blocks.push('环境档案的「终端shell」还没填：做一次「🧰 学习准备 → 🔍 复制环境探测命令」，会自动填');
+      else if (isEmpty(f.环境探测日期) && !notShellEnv(f.终端shell)) blocks.push('还没做环境探测：「终端shell」是凭印象填的，没有核实过。做一次「🧰 学习准备 → 🔍 复制环境探测命令」');
+    }
+    if (stage === 'next' || stage === 'status') {
+      const due = prep.items.filter((i) => !i.done && !i.optional && (unitNo === null ? i.due === 0 : i.due <= unitNo));
+      for (const i of due) blocks.push(`准备清单没勾：${i.text.replace(/\s*·\s*确认方法[：:].*$/, '')}${i.due ? '' : '（开始第一' + U + '前要完成）'}`);
+    }
+  }
+
+  // 第 2 层：学习内容的来源。技能模式靠路线图，读书模式靠导入的书
+  if (stage === 'next') {
+    if (skill && !(await app.vault.adapter.exists(rel('路线图.md')))) blocks.push('还没有 路线图.md：先选「🧭 生成路线图」');
+    if (!skill && !rows.length) blocks.push('进度表里还没有章节：先把书放进 资料/原书，选「📥 导入书籍」');
+    if (rows.length && unitNo === null) warns.push(`进度表里没有「未开始」的${U}了。要加新内容可以用「💬 给 AI 留言」`);
+  }
+
+  // 资料版本和环境版本对不上（建议先确认讲义按哪个版本讲）
+  if ((stage === 'next' || stage === 'status') && prep.exists) for (const v of versionMismatches(prep.text)) warns.push(`资料版本和环境不一致：${v}。确认讲义要按你的环境版本讲（准备.md「资料与版本」）`);
+  // 隔了很久没学：先接上次的进度，确认环境还在
+  if ((stage === 'next' || stage === 'status') && opts.today && opts.gapDays >= S.resumeDays) warns.push(`已经 ${opts.gapDays} 天没学了：先选「🧭 接上次的进度」，看看停在哪、环境还在不在、到期复习有多少`);
+
+  // 第 3 层：前面的课 / 章是否学完（建议，不强制）
+  if (stage === 'next' && unitNo !== null) {
+    for (const r of rows.filter((x) => x.no !== null && x.no < unitNo && x.status === '读前')) {
+      warns.push(`第 ${String(r.no).padStart(2, '0')} ${U}还停在「读前」：总结和测验还没做（[[${r.link}]]）`);
+      if (skill) {
+        const c = await checkResultOf(app, projectDir, r.no);
+        if (c.hasScript && !c.ran) warns.push(`第 ${String(r.no).padStart(2, '0')} 课的实操还没验收`);
+        else if (c.hasScript && c.pass !== null && c.pass < c.total) warns.push(`第 ${String(r.no).padStart(2, '0')} 课的验收没全部通过（${c.pass} / ${c.total}）`);
+      }
+    }
+    const today = opts.today || '';
+    if (today) {
+      const late = [];
+      for (const line of progress.split('\n').filter((l) => /^\|\s*\[\[/.test(l))) {
+        const cells = line.split('|').slice(4, 7).map((c) => c.trim());
+        if (cells.some((c) => /^\d{4}-\d{2}-\d{2}$/.test(c) && c <= today)) late.push(line.match(/\[\[([^\]|]+)\]\]/)[1].split('/').pop());
+      }
+      if (late.length) warns.push(`有 ${late.length} 项到期的复习没做（${late.slice(0, 3).join('、')}${late.length > 3 ? '…' : ''}）：先复习再学新的，记得更牢${late.length > S.reviewCap ? `。堆得多也不用一次做完：每次「🔁 今日复习」最多 ${S.reviewCap} 项，最早到期的先做` : ''}`);
+    }
+  }
+
+  // 实操验收：要知道去哪台机器、用什么方式跑
+  if (stage === 'check' && prep.exists && isNone(prep.fm.练习环境)) blocks.push('准备.md 写的练习环境是「无」，这个项目没有实操验收');
+  if (stage === 'review' && skill && opts.unitNo) {
+    const c = await checkResultOf(app, projectDir, opts.unitNo);
+    if (c.hasScript && !c.ran) warns.push('这一课的实操还没验收：AI 只能按「我的实操记录」判断，实操检查会不准');
+    else if (c.hasScript && c.pass !== null && c.pass < c.total) warns.push(`这一课的验收没全部通过（${c.pass} / ${c.total}）：建议先修好再测验`);
+  }
+  return { blocks, warns, unitNo, prep, rows, U };
+}
+
+// ---------- 复习爆仓规则 ----------
+// 到期复习一多，人很容易直接放弃。规则：每天最多复习「每日复习上限」项，最早到期的先做；其余不丢，留到明天接着排。
+// 过期很久的复习做完后，后面的复习日期从完成那天重新算（间隔不能因为拖延被压缩）。
+function dueReviews(progress, today) {
+  const due = [];
+  for (const line of String(progress || '').split('\n').filter((l) => /^\|\s*\[\[/.test(l))) {
+    const cells = line.split('|');
+    const link = (line.match(/\[\[([^\]|]+)\]\]/) || [])[1];
+    const names = ['D+1', 'D+3', 'D+7'];
+    for (let k = 0; k < 3; k++) {
+      const c = (cells[4 + k] || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(c) && c <= today) { due.push({ link, date: c, which: names[k] }); break; }   // 每课只取最早没完成的一次
+    }
+  }
+  return due.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+// ---------- 中断后的恢复入口 ----------
+// 最近一次学习的日期：学习日志里最大的日期，和 测验/ 文件名里的日期（YYYYMMDD）取较晚的
+function lastStudyDate(progress, quizNames, today) {
+  const dates = [];
+  const logPart = String(progress || '').split(/\n## 学习日志/)[1] || '';
+  for (const m of logPart.matchAll(/(\d{4}-\d{2}-\d{2})/g)) dates.push(m[1]);
+  for (const n of quizNames || []) { const m = n.match(/(\d{4})(\d{2})(\d{2})-\d{4}/); if (m) dates.push(`${m[1]}-${m[2]}-${m[3]}`); }
+  const ok = dates.filter((d) => d <= today).sort();
+  return ok.length ? ok[ok.length - 1] : null;
+}
+
+// ---------- 资料版本 ----------
+// 准备.md「资料与版本」表：| 资料 | 资料的版本 | 资料基于的软件版本 | 我环境里的版本 | 一致吗 |。一致吗 写 ⚠️ 或「不一致」时提醒
+function versionMismatches(prepText) {
+  const sec = (String(prepText || '').replace(/\r/g, '').match(/## 资料与版本\n([\s\S]*?)(?=\n## |$)/) || [])[1] || '';
+  return sec.split('\n').filter((l) => /^\|/.test(l) && !/^\|\s*-/.test(l) && !/^\|\s*资料\s*\|/.test(l))
+    .map((l) => l.split('|').slice(1, -1).map((c) => c.trim()))
+    .filter((c) => c.length >= 5 && /⚠️|不一致|❌/.test(c[4]))
+    .map((c) => `${c[0]}：资料按 ${c[2] || '?'}，你的环境是 ${c[3] || '?'}`);
+}
+
+function readinessReport(r, title) {
+  const lines = [`**${title}**`];
+  if (r.blocks.length) lines.push('', '🛑 必须先完成（不完成的话后面会出错）：', ...r.blocks.map((b) => `- ${b}`));
+  if (r.warns.length) lines.push('', '⚠️ 建议先完成：', ...r.warns.map((w) => `- ${w}`));
+  if (!r.blocks.length && !r.warns.length) lines.push('', '✅ 前置条件都满足了');
+  return lines.join('\n');
+}
+
+// 拦截或提醒。返回 true = 可以继续
+async function gate(tp, app, Notice, ctx, stage, opts = {}) {
+  const r = await readiness(app, ctx, stage, { ...opts, today: ctx.today });
+  const what = { roadmap: '生成路线图', next: `开始第 ${r.unitNo === null ? '?' : String(r.unitNo).padStart(2, '0')} ${r.U}`, check: '实操验收', review: '检查总结、开始测验' }[stage];
+  if (r.blocks.length) {
+    await log(app, ctx, `前置检查没通过：${what}`, readinessReport(r, `${what}之前的检查`));
+    new Notice(`🛑 还不能${what}：\n` + r.blocks.map((b) => '· ' + b.replace(/\[\[([^\]]+)\]\]/g, '$1')).join('\n') + '\n\n详情在「助手消息」，准备.md 已打开', 20000);
+    await openPrep(app, ctx.projectDir, ctx.skill, ctx.name);
+    return false;
+  }
+  if (r.warns.length && !opts.silentWarn) {
+    new Notice(`⚠️ ${what}之前，建议先处理：\n` + r.warns.map((w) => '· ' + w.replace(/\[\[([^\]]+)\]\]/g, '$1')).join('\n'), 20000);
+    const go = await tp.system.suggester(['↩️ 先回去补上（推荐）', `➡️ 我知道，仍然${what}（会记进学习日志）`], ['back', 'go'], false, `${what}：有 ${r.warns.length} 项建议没完成`);
+    if (go !== 'go') return false;
+    await appendLearningLog(app, ctx.projectDir, `${ctx.today} · ⚠️ 跳过建议的前置条件，${what}：${r.warns.map((w) => w.replace(/\[\[([^\]]+)\]\]/g, '$1')).join('；')}`);
+  }
+  ctx.unitNo = r.unitNo;
+  return true;
+}
+
+async function appendLearningLog(app, projectDir, line) {
+  const f = app.vault.getAbstractFileByPath(projectDir ? `${projectDir}/进度.md` : '进度.md');
+  if (!f) return;
+  await app.vault.process(f, (c) => c.replace(/\s*$/, '') + `\n- ${line}\n`);
+}
+
+async function openPrep(app, projectDir, skill, name) {
+  const p = projectDir ? `${projectDir}/${PREP_FILE}` : PREP_FILE;
+  let f = app.vault.getAbstractFileByPath(p);
+  if (!f) f = await app.vault.create(p, buildPrepMd({ name: name || (projectDir || '').split('/').pop(), kind: skill ? 'skill' : 'book' }));
+  await app.workspace.getLeaf(true).openFile(f);
+  return f;
+}
+
+// 环境探测：一条只读命令，只用 POSIX sh 语法（sh、dash、bash、zsh 都能直接粘贴运行）
+function probeCommand() {
+  return [
+    `(echo '${PROBE_BEGIN}'`,
+    'echo "主机=$(hostname 2>/dev/null)"',
+    'echo "用户=$(id -un 2>/dev/null)"',
+    'echo "系统=$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -sr)"',
+    'echo "内核=$(uname -sr)"',
+    'echo "当前shell=$(ps -p $$ -o comm= 2>/dev/null)"',
+    'echo "登录shell=${SHELL:-}"',
+    'echo "sh指向=$(readlink -f /bin/sh 2>/dev/null)"',
+    'echo "bash=$(command -v bash 2>/dev/null)"',
+    'echo "sudo=$(command -v sudo 2>/dev/null)"',
+    'echo "家目录=$HOME"',
+    `echo "内存=$(free -h 2>/dev/null | awk '/^Mem/{print $2" 总 / "$7" 可用"}')"`,
+    `echo "磁盘=$(df -h / 2>/dev/null | awk 'NR==2{print $2" 总 / "$4" 剩余"}')"`,
+    `echo '${PROBE_END}')`,
+  ].join('; ');
+}
+const PROBE_EXPLAIN = {
+  主机: 'hostname：这台机器的名字。用来确认你粘贴到的是练习机器，而不是自己的电脑',
+  用户: 'id -un：当前登录的用户名',
+  系统: '/etc/os-release：发行版和版本号',
+  内核: 'uname -sr：内核名和版本',
+  当前shell: 'ps -p $$：这个终端里正在运行的 shell（$$ 是当前 shell 的进程号）。讲义和命令按它来写',
+  登录shell: '$SHELL：账号登录时默认用的 shell。和「当前shell」不一样时，说明这个终端（例如 Workbench）启动的是别的 shell',
+  sh指向: 'readlink -f /bin/sh：sh 实际是哪个程序。Ubuntu 上是 dash，它不支持 bash 专有语法',
+  bash: 'command -v bash：有没有 bash。验收脚本默认用 bash 运行',
+  sudo: 'command -v sudo：有没有 sudo',
+  家目录: '$HOME：你的家目录，练习文件通常放在这下面',
+  内存: 'free -h：总内存和可用内存，决定能同时跑几个服务',
+  磁盘: 'df -h /：根分区的大小和剩余空间',
+};
+
+function parseProbe(out) {
+  const t = String(out || '').replace(/\r/g, '');
+  const a = t.lastIndexOf(PROBE_BEGIN);
+  if (a < 0) return null;
+  const b = t.indexOf(PROBE_END, a);
+  const kv = {};
+  for (const line of t.slice(a + PROBE_BEGIN.length, b < 0 ? undefined : b).split('\n')) {
+    const m = line.match(/^\s*([^=\s]+)=(.*)$/);
+    if (m) kv[m[1]] = m[2].trim();
+  }
+  return Object.keys(kv).length ? kv : null;
+}
+
+function shellLabel(kv) {
+  const cur = String(kv.当前shell || '').replace(/^-/, '').split('/').pop();
+  const shTarget = String(kv.sh指向 || '').split('/').pop();
+  const name = cur || String(kv.登录shell || '').split('/').pop();
+  if (!name) return '';
+  if (name === 'dash') return 'sh（dash）';
+  if (name === 'sh' && shTarget && shTarget !== 'sh') return `sh（${shTarget}）`;
+  return name;
+}
+
+async function pasteProbe(app, Notice, ctx) {
+  let clip = '';
+  try { clip = await navigator.clipboard.readText(); } catch (_) {}
+  const kv = parseProbe(clip);
+  if (!kv) { new Notice(`剪贴板里没找到探测结果。在终端里把输出复制下来（要包含 ${PROBE_BEGIN} 这一行和后面的内容），再选一次`, 12000); return; }
+  const f = await openPrep(app, ctx.projectDir, ctx.skill, ctx.name);
+  const shell = shellLabel(kv);
+  const noBash = !kv.bash;
+  const table = ['| 项目 | 结果 | 这一项是什么 |', '|---|---|---|',
+    ...Object.entries(kv).map(([k, v]) => `| ${k} | ${String(v || '（空）').replace(/\|/g, '\\|')} | ${PROBE_EXPLAIN[k] || ''} |`)].join('\n');
+  const hints = [];
+  if (/dash|^sh/.test(shell)) hints.push('> [!warning] 这个终端默认是 sh（dash），不是 bash\n> `<(...)`、`[[ ]]`、数组、`{1..5}` 这类 bash 专有写法在这里会报语法错误。讲义里用到它们时，先输入 `bash` 回车进入 bash 再运行。学习助手复制的验收命令已经兼容 sh。');
+  if (noBash) hints.push('> [!warning] 这台机器上没有 bash\n> 已把「验收解释器」改成 sh，验收脚本要只用 POSIX sh 语法写。');
+  const base = (x) => String(x || '').replace(/^-/, '').split('/').pop();
+  if (kv.当前shell && kv.登录shell && base(kv.当前shell) !== base(kv.登录shell)) hints.push(`> [!note] 当前 shell（${kv.当前shell}）和账号的登录 shell（${kv.登录shell}）不一样\n> 通常是因为这个终端工具自己启动了另一个 shell。以「当前shell」为准，换一种方式登录（例如 ssh）后再探测一次。`);
+  const block = [PROBE_START, `探测时间：${ctx.today}（在「${(kv.主机 || '?')}」上，用户 ${kv.用户 || '?'}）`, '', table, '', ...hints, PROBE_STOP].join('\n');
+  await app.vault.process(f, (c) => {
+    const i = c.indexOf(PROBE_START), j = c.indexOf(PROBE_STOP);
+    return i !== -1 && j !== -1 ? c.slice(0, i) + block + c.slice(j + PROBE_STOP.length) : c.trimEnd() + '\n\n' + block + '\n';
+  });
+  await app.fileManager.processFrontMatter(f, (o) => {
+    if (shell) o['终端shell'] = shell;
+    if (kv.系统) o['系统'] = kv.系统;
+    o['环境探测日期'] = ctx.today;
+    if (noBash) o['验收解释器'] = 'sh';
+  });
+  new Notice(`🔍 环境探测结果已写入 准备.md：终端 shell = ${shell || '未知'}，系统 = ${kv.系统 || '未知'}` + (noBash ? '\n⚠️ 没有 bash，验收解释器已改成 sh' : ''), 12000);
+}
+
+async function prepMenu(tp, app, Notice, ctx) {
+  const r = await readiness(app, ctx, 'next', { today: ctx.today });
+  const env = ctx.prep && ctx.prep.exists && !isNone(ctx.prep.fm.练习环境);
+  const items = [['📋 打开准备清单（准备.md）', 'open'], ['✅ 检查准备情况（下一步还差什么）', 'status']];
+  if (!ctx.prep || !ctx.prep.exists || env) items.push(['🔍 复制环境探测命令（粘贴到练习终端运行）', 'probe'], ['📥 粘贴环境探测结果（写回 准备.md）', 'probePaste']);
+  const sub = await tp.system.suggester(items.map((i) => i[0]), items.map((i) => i[1]), false, `学习准备${r.blocks.length ? `：还差 ${r.blocks.length} 项必须完成` : '：必须项都完成了'}`);
+  if (!sub) return;
+  if (sub === 'open') { await openPrep(app, ctx.projectDir, ctx.skill, ctx.name); return; }
+  if (sub === 'status') {
+    const title = `开始第 ${r.unitNo === null ? '?' : String(r.unitNo).padStart(2, '0')} ${r.U}之前的检查`;
+    await log(app, ctx, '检查准备情况', readinessReport(r, title));
+    new Notice(r.blocks.length || r.warns.length ? `🧰 ${title}：🛑 ${r.blocks.length} 项、⚠️ ${r.warns.length} 项，详情在「助手消息」` : '✅ 前置条件都满足了，可以开始下一步', 10000);
+    await app.workspace.getLeaf(true).openFile(app.vault.getAbstractFileByPath(ctx.projectDir ? `${ctx.projectDir}/助手消息.md` : '助手消息.md'));
+    return;
+  }
+  if (sub === 'probe') {
+    await navigator.clipboard.writeText(probeCommand());
+    new Notice('🔍 环境探测命令已复制（只读，不会改动任何东西）。\n① 在你平时练习用的终端里粘贴并回车\n② 把输出全部复制（要包含 =====STUDY-ENV 两行之间的内容）\n③ 回到 Obsidian：Ctrl+Shift+S →「🧰 学习准备」→「📥 粘贴环境探测结果」', 15000);
+    return;
+  }
+  if (sub === 'probePaste') await pasteProbe(app, Notice, ctx);
+}
+
 // ---------- 项目文件模板 ----------
 function buildClaudeMd({ name, kind, intro, projectDir, today }) {
   const skill = kind === 'skill';
   const about = `## 关于我和这个项目
 - 学习方式：${skill ? '技能模式（没有教材，由 AI 按 路线图.md 编写讲义）' : '读书模式（以 资料/ 里的书或网页为准）'}
 - 开始日期：${today}
-- 我的介绍（目标、为什么学、已有基础、每天时间${skill ? '、练习环境' : ''}）：
+- 我的介绍（目标、为什么学、已有基础、每天时间）：
 ${intro.split('\n').map((l) => '  > ' + l).join('\n')}
 `;
   return buildClaudeMdFromAbout({ name, skill, about, projectDir });
@@ -240,9 +660,22 @@ ${about.trim()}
 ${skill ? `- 如果 \`资料/\` 里有参考书：规划路线图和编写讲义时以参考书为主要依据，每课注明参考章节，用 [[完整路径#标题]] 链接到原文；先看各书的 \`目录.md\`，用搜索找相关段落，只读需要的部分。参考书之间或与官方文档冲突时，用 \`> [!note]\` 说明差异。
 - 讲义里的命令和配置必须准确：拿不准时联网搜索官方文档核对，在「参考资料」里列出链接；会造成破坏的命令用 \`> [!warning]\` 标出。
 ` : ''}
+## 学习阶段和前置条件
+学习按这个顺序进行，后一步依赖前一步的产出：
+1. **准备**：\`准备.md\` 记录学习资料和练习环境（在哪台机器、怎么登录、终端 shell、验收方式、AI 能否直接访问），以及准备清单。
+2. ${skill ? '**路线图**：按「关于我」和 准备.md 的环境设计课程' : '**导入书籍**：章节登记进 进度.md'}。
+3. **新一${skill ? '课' : '章'}** → ${skill ? '**实操和验收** → ' : ''}**总结和测验** → **复习**。
+- 练习环境的一切信息以 \`准备.md\` 为准，不要凭印象、也不要从旧笔记里推断。写讲义、命令、${skill ? '验收脚本、' : ''}排障建议前先看它；不要写死机器路径、shell 或登录方式。
+- 命令要能在 准备.md 记录的「终端shell」里直接运行。需要 bash 专有语法（如 \`<(...)\`、\`[[ ]]\`、数组）而终端不是 bash 时，先写一步「输入 \`bash\` 回车」。
+- 发现某一步缺前置条件（环境信息没填、需要的软件或端口还没准备、前一${skill ? '课' : '章'}没学完）时，不要自己假设后继续：在输出里明确告诉我缺什么。课程需要新的准备时，在 准备.md「准备清单」末尾追加一项 \`- [ ] 要做什么 · 第 NN ${skill ? '课' : '章'}前 · 确认方法：……\`。
+- 我告诉你环境变了（换机器、配好 SSH、换了登录方式）时，提醒我更新 准备.md 并重新做环境探测。
+- 资料（书、课程、视频、文档）基于的软件版本和我环境里的版本记在 准备.md「资料与版本」。不一致（⚠️）时按**我环境里的版本**讲，并用 \`> [!note] 版本差异\` 标出资料的写法和实际的区别；发现新的不一致时在表里补一行。
+- 复习堆积时不要让我一次补完：每次复习最多「学习设置.md」里「每日复习上限」那么多项，最早到期的先做，其余顺延；过期才做的复习，后面的复习日期从完成那天重新算。
+
 ## 文件夹约定
 | 位置 | 内容 | 谁来写 |
 |---|---|---|
+| \`准备.md\` | 环境档案、环境探测结果、准备清单 | 环境档案和勾选由我做；你只能在「准备清单」末尾追加新项、在「备注」里补充 |
 ${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成标准 | 你写，我提意见后你改 |\n| `实操/` | 每课的自动验收脚本 `<序号>-check.sh` 和验收结果 `<序号>-验收结果.md` | 脚本你写；结果由脚本在我的练习环境里生成 |\n' : ''}| \`资料/原书/\` | ${skill ? '（可选）参考书' : ''}原始 EPUB / PDF / 照片 | 只读，不要修改 |
 | \`资料/<书名>/\` | ${skill ? '（可选）参考书' : ''}转换后的 Markdown，按章拆分，含 \`目录.md\` | 转换时由你生成，之后只修正转换错误 |
 | \`章节/\` | 每${skill ? '课' : '章'}一篇学习笔记 | 「我的总结」${skill ? '「我的实操记录」' : ''}由我写，其余由你写 |
@@ -257,11 +690,12 @@ ${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成�
 | \`助手消息.md\` | 学习助手每次运行的回复记录 | 脚本写入 |
 ${skill ? `
 ## 自动验收脚本规范（实操/<序号>-check.sh）
-- bash 脚本，在我的练习环境（路线图.md「练习环境」写的那台 Linux：云服务器、虚拟机或 WSL）里运行。第一个参数是写结果的文件夹（学习助手会传一个已存在的临时文件夹，脚本不用自己创建）；脚本内容可能通过 stdin 传入，所以脚本里的命令不要读 stdin。
+- 在我的练习环境（准备.md「环境档案」写的那台机器）里运行，用 准备.md 的「验收解释器」执行（默认 bash；写的是 sh 时脚本只能用 POSIX sh 语法）。第一个参数是写结果的文件夹（学习助手会传一个已存在的临时文件夹，脚本不用自己创建）；脚本内容可能通过 stdin 传入，所以脚本里的命令不要读 stdin。
 - 学习助手负责把脚本送到练习环境、把结果写回 \`实操/<序号>-验收结果.md\`（方式由「学习设置.md」的「验收方式」决定）。讲义里不要写本机路径（如 \`/mnt/e/...\`、\`E:\\...\`）的运行命令，只写「Ctrl+Shift+S →「🧪 验收」」。
 - **只做只读检查**（查看文件、配置、进程、端口、命令输出），绝不修改、删除、安装任何东西，不用 sudo（确实需要时在结果里提示我手动检查）。
 - 每个实操任务一项检查，在终端打印 ✅/❌，并把 Markdown 结果覆盖写入 \`<结果文件夹>/<序号>-验收结果.md\`：时间、一行「通过：X / Y」、每项 ✅/❌、没通过时的提示（不要直接给答案命令）。
-- 用 \`#!/usr/bin/env bash\`，不要用 \`set -e\`（一项失败也要继续检查下一项），换行符用 LF。
+- 第一行写对应解释器的 shebang（\`#!/usr/bin/env bash\` 或 \`#!/bin/sh\`），不要用 \`set -e\`（一项失败也要继续检查下一项），换行符用 LF。
+- 脚本开头先打印「主机 / 用户」，并检查本课依赖的前置条件（例如前一课的练习目录、需要的命令是否存在）；前置条件不满足时打印 ⚠️ 说明缺什么，而不是一路报 ❌。
 ` : ''}
 ## 编辑规则
 - 本项目在 Obsidian 库里的路径是 \`${P}\`。链接一律写从库根目录开始的完整路径，例如 [[${P}/章节/01-xxx]]。
@@ -373,7 +807,8 @@ function header(action, ctx) {
     `今天：${ctx.today}`,
     `项目在库内的路径：${ctx.projectDir}（当前工作目录就是项目根目录）`,
     `我当前打开的笔记：${ctx.filePath || '（无）'}`,
-    '你在无人值守模式下运行，不能向我提问。先读 CLAUDE.md 和 进度.md，再按下面的步骤执行。',
+    ctx.envLine || '',
+    '你在无人值守模式下运行，不能向我提问。先读 CLAUDE.md、进度.md 和 准备.md，再按下面的步骤执行。',
     '最终输出（标准输出）的内容会被学习助手脚本直接写进 Obsidian，所以只输出要求的内容，不要寒暄，不要描述你调用了哪些工具。',
     '',
   ].join('\n');
@@ -386,8 +821,11 @@ ${QUESTION_FORMAT}
 const ACTIONS = {
   today: (ctx) => header('今日学习', ctx) + `我今天的状态：${ctx.state}
 步骤：
-1. 查看：进度.md（到期复习、各${ctx.unit}状态、薄弱点、学习日志）、测验/ 里 status: 进行中 的测验、章节/ 里还没完成的笔记（读前问题写了但总结没写、${ctx.skill ? '实操没验收、' : ''}总结写了但没测验）、问答/ 里 reviewed: false 的数量、卡片/待审.md 里还没处理的卡片草稿数量。
-2. 按我今天的状态排一个现实的计划，顺序：① 没做完的测验 ② 刷到期卡片（只要正式卡片文件里有卡片就加这一项，菜单「Ctrl+Shift+S → 🃏 刷到期卡片」，约 5 分钟）③ 到期（含过期）的复习 ④ 有待审卡片时加「审卡片」（打开 [[卡片/待审.md 的完整路径]]，改好后剪切到正式卡片文件） ⑤ 正在学的${ctx.unit}的下一步 ⑥ 时间够才开始新的${ctx.unit}。很累时只安排复习和最轻的一步；只有 15 分钟时最多 2 项。
+${ctx.prepStatus || ''}
+1. 查看：准备.md（准备清单里还没勾的项）、进度.md（到期复习、各${ctx.unit}状态、薄弱点、学习日志）、测验/ 里 status: 进行中 的测验、章节/ 里还没完成的笔记（读前问题写了但总结没写、${ctx.skill ? '实操没验收、' : ''}总结写了但没测验）、问答/ 里 reviewed: false 的数量、卡片/待审.md 里还没处理的卡片草稿数量。
+到期复习（脚本算好的，最早到期的在前；每次「今日复习」最多 ${ctx.reviewCap} 项，其余顺延到下一次，不会丢）：
+${ctx.dueList}
+2. 按我今天的状态排一个现实的计划，顺序：⓪ 如果上面的前置检查有 🛑 项，第一项就是完成它们（写清楚去 [[准备.md 的完整路径]] 做什么、怎么确认），而且不要安排「开始新的${ctx.unit}」 ① 没做完的测验 ② 刷到期卡片（只要正式卡片文件里有卡片就加这一项，菜单「Ctrl+Shift+S → 🃏 刷到期卡片」，约 5 分钟）③ 到期（含过期）的复习：写成「Ctrl+Shift+S → 🔁 今日复习（本次 X 项）」一项，X = 上面标「✔ 本次」的数量；顺延的项数在概况里写一句「还有 N 项顺延，明天接着做」，不要让我今天全部补完 ④ 有待审卡片时加「审卡片」（打开 [[卡片/待审.md 的完整路径]]，改好后剪切到正式卡片文件） ⑤ 正在学的${ctx.unit}的下一步 ⑥ 时间够才开始新的${ctx.unit}。很累时只安排复习和最轻的一步；只有 15 分钟时最多 2 项。
 3. 不要修改任何文件。
 输出 今日.md 的全部内容（Markdown）：
 - 第一行：# 今日学习 ${ctx.today}
@@ -395,14 +833,32 @@ const ACTIONS = {
 - 「## 计划」：用 - [ ] 任务清单，每项写：要做什么（带完整路径的 [[链接]]）、预计几分钟、具体按哪个菜单（例如「Ctrl+Shift+S → 🔁 今日复习」）；
 - 「## 今天的重点」：1～2 条最该注意的薄弱点（没有就省略）。`,
 
+  resume: (ctx) => header('中断后接上次的进度', ctx) + `我已经 ${ctx.gapDays} 天没学了（上次学习：${ctx.lastDate}），今天的状态：${ctx.state}。帮我接上，不要让我一回来就面对一大堆任务。
+${ctx.prepStatus || ''}
+到期复习（脚本算好的，最早到期的在前；每次最多 ${ctx.reviewCap} 项，其余顺延）：
+${ctx.dueList}
+步骤：
+1. 查看：进度.md（各${ctx.unit}状态、学习日志最后几行、薄弱点）、章节/ 里最近在学的那篇笔记（哪些部分写了、哪些没写）、测验/ 里 status: 进行中 的测验、准备.md（环境档案、环境探测日期、没勾的准备项、资料与版本）${ctx.skill ? '、实操/ 里最近一课的验收结果' : ''}。
+2. 不要修改任何文件。
+输出 今日.md 的全部内容（Markdown）：
+- 第一行：# 接上次的进度 ${ctx.today}
+- 「## 上次停在哪」：上次学习的日期、在学哪一${ctx.unit}（完整路径 [[链接]]）、这一${ctx.unit}做到了哪一步（读前问题 / 讲义 / ${ctx.skill ? '实操 / 验收 / ' : ''}总结 / 测验），有没有没做完的测验；用 2～3 句话帮我回忆这一${ctx.unit}在讲什么（只说主题，不给测验答案）。
+- 「## 环境还在吗」：${ctx.skill ? `练习环境可能在这 ${ctx.gapDays} 天里变了（服务器到期、重装、改过配置、登录方式变了）。列出 2～4 条只读的确认命令（按 准备.md 记录的终端 shell 写），每条写预期看到什么；隔了 7 天以上或环境探测日期很旧时，第一条就是「🧰 学习准备 → 🔍 重新做一次环境探测」。` : '资料是否还在、准备.md 里有没有没勾的项；纯读书没有练习环境时写一句「不需要」。'}
+- 「## 先热身」：一个 5 分钟的小回忆任务（例如合上笔记写出上一${ctx.unit}的 3 个要点），不要给答案。
+- 「## 计划」：用 - [ ] 任务清单，按我今天的状态最多 3 项：① 热身 ② 到期复习（只做上面标「✔ 本次」的，写成「Ctrl+Shift+S → 🔁 今日复习」）③ 接着学上次那一${ctx.unit}的下一步；时间够才加「开始新的${ctx.unit}」。每项写预计几分钟和按哪个菜单。
+- 「## 顺延的事」：还没排进今天的到期复习、没做完的事，一句话说明它们没丢，之后几天会接着排。`,
+
   roadmap: (ctx) => header('生成路线图', ctx) + `步骤：
-1. 根据 CLAUDE.md「关于我」设计 \`路线图.md\`（如果 资料/ 下已有参考书，先读各书的 目录.md，以参考书的内容和顺序为主要依据，结合我的目标取舍）：
+1. 先读 准备.md 的「环境档案」「环境探测结果」「备注」：课程必须在这个环境里可行（机器配置、终端 shell、能否 sudo、不能动的服务、AI 不能直接登录时实操结果靠我贴回）。
+   根据 CLAUDE.md「关于我」设计 \`路线图.md\`（如果 资料/ 下已有参考书，先读各书的 目录.md，以参考书的内容和顺序为主要依据，结合我的目标取舍）：
    - 分 3～6 个模块，从基础到进阶；每个模块 3～8 课，每课 30～60 分钟能学完；
    - 每个模块最后一课是综合实战（真实场景的小项目或排障任务）；
    - 每课写：序号、课名、一句话目标、可验证的完成标准、前置课；有参考书时再写「参考：[[书的章节完整路径]]」；
    - 已经有 路线图.md 和学习记录时：保留已学过的课（进度表里状态不是「未开始」的），只调整后面的课，进度表同步增删对应行；
-   - 开头写「学完后你能做到什么」，结尾写「练习环境准备」（按我的介绍里写的练习环境，例如云服务器的登录方式、虚拟机或 WSL 的安装步骤）。
-   - 课程内容以当前主流、官方推荐的做法为准，拿不准时联网搜索核对。
+   - 开头写「学完后你能做到什么」和一行「练习环境：见 [[${ctx.projectDir}/准备]]」，不要在路线图里重复环境信息或写环境准备步骤；
+   - 课程需要、但环境里还没有的准备（要装的软件、要开的端口、要配好的 SSH、要做的快照等），追加到 准备.md「准备清单」末尾，每项一行：\`- [ ] 要做什么（为什么需要）· 第 NN 课前 · 确认方法：一条能看到结果的命令或现象\`，NN 是第一次需要它的课；只是建议的项写「可选」。已有的项不要重复，不要改我已经勾选的项；
+   - 课程内容以当前主流、官方推荐的做法为准，拿不准时联网搜索核对；
+   - 在 准备.md「资料与版本」表里为每份参考资料（参考书、主要官方文档）补一行：资料的版本、它基于的软件版本、我环境里的版本（看环境档案的「系统」和环境探测结果，查不到写「？」）、一致吗（✅ / ⚠️ 不一致 / ？）。已有的行不要改。版本不一致会影响课程时，在输出里提醒我。
 2. 在 进度.md 的进度表里为每课加一行，第一列写 [[${ctx.projectDir}/章节/<两位序号>-<课名>]]，状态「未开始」（笔记稍后才会创建）。
 3. 学习日志加一行。
 输出：3～6 行简短说明（几个模块几课、建议每周学几课、从哪里开始），最后一行单独写：
@@ -418,7 +874,9 @@ OPEN: 路线图.md`,
      · 读前问题 3～5 个（只写问题，每个下面留一行「   - 我的猜测：」给我填）；
      · 如果 资料/ 里有参考书：按路线图里这一课的「参考」找到对应章节，以它为主要依据，讲义开头写「参考：[[章节完整路径]]」；
      · 讲义：通俗、循序渐进；新内容先给一个完整的例子示范，再讲规律；命令写完整并给出预期输出；危险操作用 \`> [!warning]\`；适合画图的流程或结构用 mermaid 画；末尾「参考资料」列官方文档链接（用 WebSearch/WebFetch 核对关键命令和参数）；
-     · 实操任务 2～4 个，每个都有明确的验收标准，在 路线图.md 写的练习环境里能完成；
+     · 准备.md「资料与版本」里标了 ⚠️ 的资料：讲义按我环境里的版本讲，和资料不一样的地方用 \`> [!note] 版本差异\` 标出（资料怎么写、你的环境里实际是什么）；
+     · 讲义和实操里的命令要能在 准备.md 记录的「终端shell」里直接运行；用到 bash 专有语法而终端不是 bash 时，先写一步「输入 bash 回车」；
+     · 实操任务 2～4 个，每个都有明确的验收标准，只用 准备.md 里已经具备的条件就能完成；需要新条件（软件、端口、权限）时，在 准备.md「准备清单」末尾追加一项「第 NN 课前」，并在输出里提醒我先做；
      · 按 CLAUDE.md 的「自动验收脚本规范」写 实操/<两位序号>-check.sh，对每个实操任务做只读检查；
      · 不要写「我的实操记录」「我的总结」的内容。
    - 读前问题里至少一个要覆盖进度.md 中和本${ctx.unit}相关的「待巩固」薄弱点（如果有）。
@@ -453,14 +911,13 @@ STOP: 请先在「我的总结」里自己写 5 行左右，再提交
 
   recall: (ctx) => header('今日复习', ctx) + `复习测验文件由脚本创建，路径是：${ctx.quizPath}
 步骤：
-1. 在进度表里找出所有「复习日期 ≤ 今天、且还没打 ✅」的复习项（包括过期的）。
-2. 如果没有，不要修改任何文件，只输出一行：
-NONE: 今天没有要复习的。下一次复习：<日期> <${ctx.unit}名>
-3. 如果有：设计复习题。每个到期${ctx.unit}先有一道「不看书，用自己的话说出本${ctx.unit} 3 个要点」，再加 1～2 道题，优先考它的「待巩固」薄弱点（标了「高把握错误」的最优先）${ctx.kindHint}。多个${ctx.unit}的题交错排列，不要一个${ctx.unit}考完再考下一个。
+1. 这次只复习下面这些（脚本按「最早到期的先做」挑好了，每次最多 ${ctx.reviewCap} 项；其余到期的留到下一次，不要放进这次）：
+${ctx.dueToday.map((d) => `   - [[${d.link}]]（${d.which}，计划日期 ${d.date}${d.date < ctx.today ? `，已过期 ${daysBetween(d.date, ctx.today)} 天` : ''}）`).join('\n')}
+2. 设计复习题。每个到期${ctx.unit}先有一道「不看书，用自己的话说出本${ctx.unit} 3 个要点」，再加 1～2 道题，优先考它的「待巩固」薄弱点（标了「高把握错误」的最优先）${ctx.kindHint}。多个${ctx.unit}的题交错排列，不要一个${ctx.unit}考完再考下一个。
    **出题前先读 测验/ 里这些${ctx.unit}以前的测验和复习文件**，同一个知识点换角度出变式题（换场景、换数据、反过来问、改成应用或排障），不要重复或只改几个字。
 输出：${bankFormat('N', `先写一个提示框：
 > [!info] 本次复习：[[到期${ctx.unit}1完整路径]]、[[...]]
-> 计划：共 N 题。
+> 计划：共 N 题。${ctx.dueList.includes('… 顺延') ? '还有到期复习顺延到下一次（每次最多 ' + ctx.reviewCap + ' 项，最早到期的先做）。' : ''}
 `)}`,
 
   grade: (ctx) => header('批改', ctx) + `我正在测验文件 ${ctx.filePath} 里答题，下面是这个文件的全部内容。不要修改这个测验文件，你的输出会被脚本放到第 ${ctx.qno} 题我的回答下面。
@@ -483,7 +940,7 @@ ${QUESTION_FORMAT}
 a. 输出「## 测验总结」：每题的判定和把握表格、得分（✅=1、⚠️=0.5、❌=0，写成 x/总题数）、高把握错误、暴露出的薄弱点、新增了几张待审卡片（提醒我去 卡片/待审.md 修改后移到正式卡片文件）；
 b. 修改文件（只能改这些）：
    - 对应${ctx.unit}笔记的「测验记录」：读后测验把这次测验那一行的「进行中」改成得分；复习测验追加一行「- 日期 复习：[[测验文件完整路径]] 得分」；
-   - 进度.md：读后测验 → 该${ctx.unit}状态「已测验」，学习日期 = 今天，复习 D+1 / D+3 / D+7 填具体日期，填得分；复习测验 → 到期的复习日期后加 ✅，三次都完成且没有待巩固薄弱点时改为「已掌握」，否则「复习中」；
+   - 进度.md：读后测验 → 该${ctx.unit}状态「已测验」，学习日期 = 今天，复习 D+1 / D+3 / D+7 填具体日期，填得分；复习测验 → 只给这次复习文件开头「本次复习」列出的${ctx.unit}，在这次做的那个复习日期后加 ✅（没列出的不要动）；如果这次复习是过期才做的，把这个${ctx.unit}后面还没到的复习日期从今天起重新算（D+3 的那次 = 今天 + 2 天，D+7 的那次 = 今天 + 4 天），已经过去的日期也一样顺延，间隔不能因为拖延被压缩；三次都完成且没有待巩固薄弱点时改为「已掌握」，否则「复习中」；
    - 进度.md 的薄弱点：新增这次暴露的问题（来源链接到这个测验文件，高把握错误要标出），答好的改为「已巩固」；学习日志加一行；不要碰「把握校准」一节；
    - 卡片/待审.md：为这次 ❌、⚠️ 和高把握错误的每个**知识点**（不是照抄题目）在文件末尾追加一张卡片草稿，格式是单独一行 \`问题::答案\`（问题只问一个点、答案一句话说完，不能换行，不要加标签），在这批卡片前面加一行 \`### ${ctx.today} 来自 [[测验文件完整路径]]\`；全对就不追加。绝对不要修改 卡片/ 里的其他文件；
 c. 输出的最后一行单独写：STATUS: 已完成`}`,
@@ -530,7 +987,7 @@ function ACTIONS_FEYNMAN(ctx) {
 }
 
 const LABELS = { today: '排今日计划', roadmap: '生成路线图', next: '准备新一课', review: '检查总结', grade: '批改',
-  recall: '准备复习', sync: '同步提问', map: '更新知识地图', message: '处理留言' };
+  recall: '准备复习', resume: '整理上次的进度', sync: '同步提问', map: '更新知识地图', message: '处理留言' };
 
 // ---------- 主流程 ----------
 async function study(tp) {
@@ -554,24 +1011,48 @@ async function study(tp) {
   const claudeMd = projectDir !== null ? await app.vault.adapter.read(rel('CLAUDE.md')).catch(() => '') : '';
   const skill = claudeMd.includes('技能模式');
   const oldVersion = projectDir !== null && !claudeMd.includes(`学习工作流 ${VERSION}`);
+  const name = (claudeMd.match(/^# 学习项目：(.+)$/m) || [])[1] || (projectDir || '').split('/').pop();
+  const today = tp.date.now('YYYY-MM-DD');
+
+  // 项目的 准备.md：环境档案覆盖全局的验收设置，并给 AI 一行环境说明
+  let prep = { exists: false, fm: {}, items: [] };
+  let ready = { blocks: [], warns: [] };
+  let progress = '', lastDate = null, gapDays = 0, due = [];
+  if (projectDir !== null) {
+    progress = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+    const quizNames = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(rel('测验/'))).map((f) => f.basename);
+    lastDate = lastStudyDate(progress, quizNames, today);
+    gapDays = lastDate ? daysBetween(lastDate, today) : 0;
+    due = dueReviews(progress, today);
+    prep = await readPrep(app, projectDir);
+    if (!isEmpty(prep.fm.验收方式)) S.checkMode = normCheckMode(prep.fm.验收方式);
+    if (!isEmpty(prep.fm.SSH主机)) S.sshHost = String(prep.fm.SSH主机).trim();
+    S.checkShell = /^(bash|sh|dash|zsh|ksh|ash)$/.test(String(prep.fm.验收解释器 || '').trim()) ? String(prep.fm.验收解释器).trim() : 'bash';
+    ready = await readiness(app, { projectDir, skill, filePath, prep }, 'next', { today, gapDays });
+  }
+  const hasRoadmap = projectDir !== null && skill && await app.vault.adapter.exists(rel('路线图.md'));
 
   const items = [];
   if (projectDir !== null) {
     if (isQuiz && fm.status !== '已完成') items.push(['✅ 提交回答', 'submit']);
+    if (gapDays >= S.resumeDays) items.push([`🧭 接上次的进度（已经 ${gapDays} 天没学：停在哪、环境还在吗、下一步）`, 'resume']);
+    if (ready.blocks.length) items.push([`🧰 学习准备（还差 ${ready.blocks.length} 项必须完成，先做这个）`, 'prep']);
+    if (skill && !hasRoadmap) items.push(['🧭 生成路线图（准备好之后）', 'roadmap']);
     items.push(['☀️ 今日学习（排好今天的计划）', 'today']);
-    if (isChapter && skill) {
+    if (isChapter && skill && S.checkMode !== 'none') {
       items.push([CHECK_LABEL[S.checkMode](S), 'check']);
       if (S.checkMode !== 'wsl') items.push(['📥 粘贴验收结果（把终端输出写回笔记）', 'checkPaste']);
     }
     if (isChapter) items.push(['📝 总结写好了 → 检查并开始测验', 'review']);
     if (isChapter) items.push(['🎓 费曼讲解（可选：讲给新手听，AI 追问 3 次）', 'feynman']);
     items.push(['▶️ 开始新一课 / 新一章', 'next']);
-    items.push(['🔁 今日复习', 'recall']);
+    items.push([due.length ? `🔁 今日复习（到期 ${due.length} 项${due.length > S.reviewCap ? `，这次做最早的 ${S.reviewCap} 项` : ''}）` : '🔁 今日复习', 'recall']);
     items.push(['🃏 刷到期卡片', 'cards']);
     items.push(['🔄 同步划线提问（分析卡点、更新薄弱点）', 'sync']);
     items.push(['🗺️ 更新知识地图（Canvas）', 'map']);
     items.push(['💬 给 AI 留言（让它修改笔记、调整计划…）', 'message']);
-    if (skill) items.push(['🧭 重新生成路线图', 'roadmap']);
+    if (!ready.blocks.length) items.push(['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
+    if (skill && hasRoadmap) items.push(['🧭 重新生成路线图', 'roadmap']);
     items.push(['📊 打开进度表', 'progress']);
     if (oldVersion) items.unshift([`🔧 升级本项目到 ${VERSION}（更新 CLAUDE.md）`, 'upgrade']);
   }
@@ -595,15 +1076,40 @@ async function study(tp) {
   if (action === 'upgrade') { await upgradeProject(app, Notice, projectDir, claudeMd, skill); return selection; }
   if (action === 'cards') { runCardsReview(app, Notice); return selection; }
   if (action === 'feynman') { await startFeynman(tp, app, Notice, projectDir, file); return selection; }
-  if (action === 'check') { await runCheck(app, Notice, projectDir, file); return selection; }
-  if (action === 'checkPaste') { await pasteCheckResult(app, Notice, projectDir, file); return selection; }
+  const ctx = {
+    today, projectDir, filePath, skill, unit: skill ? '课' : '章', name, prep, envLine: projectDir !== null ? envLine(prep) : '', gapDays, lastDate,
+    kindHint: skill ? '；技能模式要包含命令题和排障场景题（例如「服务启动失败，你会依次检查什么？」）' : '',
+  };
+  if (action === 'prep') { await prepMenu(tp, app, Notice, ctx); return selection; }
+  if (action === 'check' || action === 'checkPaste') {
+    if (!(await gate(tp, app, Notice, ctx, 'check', { silentWarn: true }))) return selection;
+    if (action === 'check') await runCheck(app, Notice, projectDir, file); else await pasteCheckResult(app, Notice, projectDir, file);
+    return selection;
+  }
 
   if (window.__studyBusy.has(projectDir)) { new Notice('⏳ 这个项目上一个请求还在处理，请稍等几秒再试'); return selection; }
 
-  const ctx = {
-    today: tp.date.now('YYYY-MM-DD'), projectDir, filePath, skill, unit: skill ? '课' : '章',
-    kindHint: skill ? '；技能模式要包含命令题和排障场景题（例如「服务启动失败，你会依次检查什么？」）' : '',
-  };
+  // 前置检查：前一步没完成就开始后一步，会把错误带下去
+  if (action === 'roadmap' && !(await gate(tp, app, Notice, ctx, 'roadmap'))) return selection;
+  if (action === 'next' && !(await gate(tp, app, Notice, ctx, 'next', { gapDays }))) return selection;
+  if (action === 'review' && isChapter) {
+    const no = (file.basename.match(/^(\d+)/) || [])[1];
+    if (!(await gate(tp, app, Notice, ctx, 'review', { unitNo: no ? Number(no) : null }))) return selection;
+  }
+  if (action === 'today' || action === 'resume') ctx.prepStatus = '前置检查（脚本算好的，开始新内容前要满足）：\n' + readinessReport(ready, '准备情况').replace(/\*\*/g, '');
+  if (action === 'today' || action === 'resume' || action === 'recall') {
+    ctx.reviewCap = S.reviewCap;
+    ctx.dueList = due.length ? due.map((d, i) => `${i < S.reviewCap ? '✔ 本次' : '… 顺延'} ${d.date}（${d.which}）[[${d.link}]]`).join('\n') : '（没有到期的复习）';
+    ctx.dueToday = due.slice(0, S.reviewCap);
+  }
+  if (action === 'recall' && !due.length) { new Notice('ℹ️ 今天没有要复习的', 6000); return selection; }
+  if (action === 'resume') {
+    const st = await tp.system.suggester(['💪 时间充足（45 分钟以上）', '⏱ 只有 15 分钟左右', '😴 有点累，轻松一点'],
+      ['时间充足，45 分钟以上', '只有 15 分钟左右', '有点累，只想做轻松的'], false, '今天的状态');
+    if (!st) return selection;
+    ctx.state = st;
+    await updateCalibration(app, projectDir).catch(() => {});
+  }
 
   if (action === 'today') {
     await updateCalibration(app, projectDir).catch(() => {});
@@ -613,9 +1119,9 @@ async function study(tp) {
     ctx.state = st;
   }
   if (action === 'submit') {
-    const prep = await prepareSubmit(tp, app, Notice, file);
-    if (!prep) return selection;
-    Object.assign(ctx, prep);
+    const sub = await prepareSubmit(tp, app, Notice, file);
+    if (!sub) return selection;
+    Object.assign(ctx, sub);
   }
   if (action === 'review') {
     if (!isChapter) { new Notice('请先打开要检查的章节笔记'); return selection; }
@@ -706,7 +1212,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     if (f) await app.workspace.getLeaf(true).openFile(f);
   };
   const waitNotice = new Notice(`⏳ ${S.ai} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
-  const readOnly = action === 'today' || action === 'map';
+  const readOnly = action === 'today' || action === 'map' || action === 'resume';
   let out;
   try {
     if (!readOnly) snapshot(app);
@@ -726,7 +1232,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     return;
   }
 
-  if (action === 'today') {
+  if (action === 'today' || action === 'resume') {
     const f = await writeFile(app, rel('今日.md'), body + '\n');
     await app.workspace.getLeaf(true).openFile(f);
     new Notice('☀️ 今日计划已排好', 5000);
@@ -816,7 +1322,7 @@ async function checkTarget(app, Notice, projectDir, file) {
 // 只用 POSIX sh 语法（不用 bash 的 <(...)），因为阿里云 Workbench 等终端的默认 shell 可能是 sh（dash）。
 function pasteCommand(text) {
   const b64 = Buffer.from(text, 'utf8').toString('base64');
-  return `(d=$(mktemp -d); echo ${b64} | base64 -d > "$d/check.sh"; bash "$d/check.sh" "$d"; echo; echo '${CHECK_BEGIN}'; cat "$d"/*.md 2>/dev/null; echo '${CHECK_END}'; rm -rf "$d")`;
+  return `(d=$(mktemp -d); echo ${b64} | base64 -d > "$d/check.sh"; ${S.checkShell || 'bash'} "$d/check.sh" "$d"; echo; echo '${CHECK_BEGIN}'; cat "$d"/*.md 2>/dev/null; echo '${CHECK_END}'; rm -rf "$d")`;
 }
 
 function extractResult(out) {
@@ -839,7 +1345,7 @@ async function runCheck(app, Notice, projectDir, file) {
   if (!t) return;
   if (S.checkMode === 'wsl') {
     const base = app.vault.adapter.getBasePath();
-    const cmd = `sed 's/\\r$//' ${sq(toWslPath(path.join(base, t.scriptRel)))} | bash -s -- ${sq(toWslPath(path.join(base, t.dir)))}`;
+    const cmd = `sed 's/\\r$//' ${sq(toWslPath(path.join(base, t.scriptRel)))} | ${S.checkShell || 'bash'} -s -- ${sq(toWslPath(path.join(base, t.dir)))}`;
     await navigator.clipboard.writeText(cmd);
     new Notice('🧪 验收命令已复制。打开 WSL 终端，右键粘贴并回车，结果会出现在笔记的「自动验收」里', 8000);
     return;
@@ -878,7 +1384,7 @@ function sshExe() {
 // 用本机的 ssh 在服务器上运行脚本：脚本内容从 stdin 传过去，不需要先拷到服务器。
 // BatchMode=yes：不弹密码提示（Obsidian 里没有终端可以输入），没配好密钥会直接失败，而不是卡住。
 function sshRun(host, text) {
-  const remote = `d=$(mktemp -d) && bash -s -- "$d"; echo; echo '${CHECK_BEGIN}'; cat "$d"/*.md 2>/dev/null; echo '${CHECK_END}'; rm -rf "$d"`;
+  const remote = `d=$(mktemp -d) && ${S.checkShell || 'bash'} -s -- "$d"; echo; echo '${CHECK_BEGIN}'; cat "$d"/*.md 2>/dev/null; echo '${CHECK_END}'; rm -rf "$d"`;
   return new Promise((resolve) => {
     const out = [], err = [];
     let done = false;
@@ -923,12 +1429,22 @@ async function upgradeProject(app, Notice, projectDir, claudeMd, skill) {
   if (!m) { new Notice('CLAUDE.md 里找不到「关于我和这个项目」，无法自动升级，请用「给 AI 留言」处理'); return; }
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
   await writeFile(app, rel('CLAUDE.旧版备份.txt'), claudeMd);
-  await writeFile(app, rel('CLAUDE.md'), buildClaudeMdFromAbout({ name, skill, about: m[0], projectDir }));
+  let next = buildClaudeMdFromAbout({ name, skill, about: m[0], projectDir });
+  // 保留你自己加进「核心原则」的条目（例如给 AI 的讲课偏好），只补新版本的内容，不丢旧的
+  const principles = (t) => ((t.replace(/\r/g, '').match(/## 核心原则\n([\s\S]*?)(?=\n## )/) || [])[1] || '').split('\n').filter((l) => /^- /.test(l));
+  const fresh = new Set(principles(next));
+  const mine = principles(claudeMd).filter((l) => !fresh.has(l));
+  if (mine.length) next = next.replace(/(## 核心原则\n[\s\S]*?)(\n+## )/, (all, a, b) => `${a.trimEnd()}\n${mine.join('\n')}\n${b.replace(/^\n+/, '\n')}`);
+  await writeFile(app, rel('CLAUDE.md'), next);
+  const hadPrep = !!app.vault.getAbstractFileByPath(rel(PREP_FILE));
+  if (!hadPrep) await app.vault.create(rel(PREP_FILE), buildPrepMd({ name, kind: skill ? 'skill' : 'book' }));
   for (const d of ['测验', '资料', '资料/原书'].concat(skill ? ['实操'] : [])) if (!app.vault.getAbstractFileByPath(rel(d))) await app.vault.createFolder(rel(d));
   await writeFile(app, rel('AGENTS.md'), AGENTS_MD);
   await ensureCardFiles(app, projectDir, name);
   await updateCalibration(app, projectDir).catch(() => {});
-  new Notice(`🔧 已升级到 ${VERSION}。旧说明书备份为 CLAUDE.旧版备份.txt` + (skill ? '。已学过的课没有验收脚本，需要的话用「给 AI 留言」让它补写' : ''), 10000);
+  new Notice(`🔧 已升级到 ${VERSION}。旧说明书备份为 CLAUDE.旧版备份.txt` + (mine.length ? `（你加的 ${mine.length} 条核心原则已保留）` : '') +
+    (hadPrep ? '' : '\n新增了 准备.md：请填好环境档案并做一次环境探测，否则「开始新一课」会被拦下') , 15000);
+  if (!hadPrep) await openPrep(app, projectDir, skill, name);
 }
 
 async function log(app, ctx, title, text) {
@@ -949,7 +1465,7 @@ async function newProject(tp, app, Notice) {
     ['🛠 学技能（没有教材或只有参考书，由 AI 规划课程、编写讲义）', '📘 读书（按一本书的章节学）'], ['skill', 'book'], false, '学习方式');
   if (!kind) return;
   const tips = kind === 'skill'
-    ? '介绍一下：为什么学、学到什么程度算完成、已有基础、每天能用多少时间、练习环境（例如 云服务器 / 虚拟机 / Windows 上的 WSL Ubuntu）'
+    ? '介绍一下：为什么学、学到什么程度算完成、已有基础、每天能用多少时间（练习环境下一步在 准备.md 里填）'
     : '介绍一下：读哪本书、为什么学、学到什么程度算完成、已有基础、每天能用多少时间';
   const intro = await tp.system.prompt(tips, '', false, true);
   if (intro === null || intro === undefined) return;
@@ -963,6 +1479,7 @@ async function newProject(tp, app, Notice) {
   await app.vault.create(`${projectDir}/CLAUDE.md`, buildClaudeMd({ name, kind, intro: intro.trim() || '（未填写）', projectDir, today }));
   await app.vault.create(`${projectDir}/进度.md`, buildProgressMd(kind));
   await writeFile(app, `${projectDir}/AGENTS.md`, AGENTS_MD);
+  await app.vault.create(`${projectDir}/${PREP_FILE}`, buildPrepMd({ name, kind }));
   await ensureCardFiles(app, projectDir, name);
   const ctx = { today, projectDir, filePath: `${projectDir}/CLAUDE.md`, skill: kind === 'skill', unit: kind === 'skill' ? '课' : '章', kindHint: '' };
 
@@ -970,20 +1487,24 @@ async function newProject(tp, app, Notice) {
     `1. 把 EPUB 或 PDF 放进 [[${projectDir}/资料/原书]] 文件夹（在系统文件管理器里复制进去）。`,
     '2. 按 Ctrl+Shift+S →「📥 导入书籍」选择这本书，终端打开后右键粘贴、回车（每本书一次）。',
   ];
+  // 新项目先停在「准备」这一步：准备好了再规划路线图 / 开始第一章，避免按错误的环境设计课程
   if (kind === 'book') {
-    await log(app, ctx, '新建项目', ['项目已建好。下一步导入书籍（只需在终端做一次）：', ...bookSteps,
-      '3. 导入完成后回到 Obsidian，按 Ctrl+Shift+S →「☀️ 今日学习」或「▶️ 开始新一课 / 新一章」。',
+    await log(app, ctx, '新建项目', ['项目已建好。按顺序做（每一步都依赖前一步）：', ...bookSteps,
+      `3. 打开 [[${projectDir}/准备]]：书里有需要动手的内容（例如编程书）就填好「练习环境」并做环境探测；纯读书保持「无」。把做完的准备项勾上。`,
+      '4. 按 Ctrl+Shift+S →「▶️ 开始新一课 / 新一章」（准备没做完会被拦下，并告诉你还差什么）。',
       '网页教程：用 Obsidian Web Clipper 存成 Markdown 放进 资料/ 即可，不用导入。'].join('\n'));
     await app.workspace.getLeaf(true).openFile(app.vault.getAbstractFileByPath(`${projectDir}/助手消息.md`));
-    new Notice('✅ 项目已建好，请按 助手消息 里的步骤导入书籍', 8000);
+    new Notice('✅ 项目已建好，请按 助手消息 里的步骤导入书籍、完成准备', 8000);
     return;
   }
-  await log(app, ctx, '新建项目', ['项目已建好，AI 正在规划路线图。', '想让它参考几本书：', ...bookSteps,
-    '3. 回到 Obsidian 按 Ctrl+Shift+S →「🧭 重新生成路线图」。'].join('\n'));
-  window.__studyBusy = window.__studyBusy || new Set();
-  window.__studyBusy.add(projectDir);
-  new Notice(`✅ 项目已建好，${S.ai} 正在规划路线图（1～3 分钟）…`, 6000);
-  await runAction(app, Notice, tp, 'roadmap', ctx, null).finally(() => window.__studyBusy.delete(projectDir));
+  await log(app, ctx, '新建项目', ['项目已建好。按顺序做（每一步都依赖前一步）：',
+    `1. 打开 [[${projectDir}/准备]]，在最上面的属性里填「练习环境」「访问方式」（在哪台机器上练、怎么进入它的终端）。`,
+    '2. Ctrl+Shift+S →「🧰 学习准备」→「🔍 复制环境探测命令」，在练习终端里粘贴运行，再「📥 粘贴环境探测结果」。它会自动填好终端 shell 和系统。',
+    '3. （可选）想让路线图参考几本书：', ...bookSteps.map((x) => '   ' + x),
+    '4. Ctrl+Shift+S →「🧭 生成路线图」。AI 会按 准备.md 的环境设计课程，并把课程需要的额外准备追加到准备清单里（标明第几课前要完成）。',
+    '5. 「▶️ 开始新一课」：到期的准备项没勾会被拦下。'].join('\n'));
+  await openPrep(app, projectDir, true, name);
+  new Notice('✅ 项目已建好。先填好 准备.md 的环境档案并做一次环境探测，再生成路线图（步骤在「助手消息」里）', 12000);
 }
 
 study.buildClaudeMd = buildClaudeMd;
