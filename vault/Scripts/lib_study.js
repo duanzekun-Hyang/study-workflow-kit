@@ -73,13 +73,40 @@ const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
 const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
 const STUCK_RE = /^(卡住了|卡住|不会|没思路|看答案)/;
 const END_RE = /^结束[。.!！]?$/;
+// ---------- 回答模板 ----------
+// 题目要写命令 → 在「我的回答」下面放一个命令代码块（粘贴进去不会被 Markdown 改成斜体）；
+// 题目有编号小问（> 1. …？）→ 放上对应的 1. 2. 序号，每个小问各写一行。
+const EMPTY_CODE_RE = /^[ \t]*```[\w-]*[ \t]*\n(?:[ \t]*\n)*[ \t]*```[ \t]*$/gm;
+const EMPTY_SLOT_RE = /^[ \t]*(\d+)[.、)）][ \t]*$/gm;
+function answerTemplate(question) {
+  const q = String(question);
+  const parts = [];
+  if (/题型[：:]\s*命令/.test(q) || /(写出|给出|用)[^\n。]{0,10}(一条|这条|完整的?)?(命令|脚本)/.test(q))
+    parts.push('命令：', '```' + (S.checkShell || 'sh'), '', '```');
+  const nums = [];
+  for (const m of q.matchAll(/^>\s*(\d+)[.、)）]\s+(.+)$/gm)) if (/[？?]/.test(m[2]) && !nums.includes(m[1])) nums.push(m[1]);
+  if (nums.length) { if (parts.length) parts.push(''); for (const n of nums) parts.push(`${n}. `); }
+  return parts.join('\n');
+}
+// 文本以空的「**我的回答：**」结尾时，按最后一道题补上回答模板
+function withTemplate(text) {
+  const t = String(text).trimEnd();
+  if (!/\*\*我的回答：\*\*$/.test(t)) return t;
+  const heads = [...t.matchAll(/^## 第\s*\d+\s*题/gm)];
+  const tpl = answerTemplate(heads.length ? t.slice(heads[heads.length - 1].index) : t);
+  return tpl ? `${t}\n\n${tpl}` : t;
+}
+// 去掉没填的模板（空代码块、「命令：」、空的序号），剩下的才是真正写了的回答
+function stripTemplate(text) {
+  return String(text).replace(EMPTY_CODE_RE, '').replace(/^[ \t]*命令[：:][ \t]*$/gm, '').replace(EMPTY_SLOT_RE, '').trim();
+}
 // 最后一个「我的回答」下面写了内容、还没提交（后面没有把握、批改中提示、反馈框或总结）
 function hasPendingAnswer(content) {
   const marks = [...String(content).matchAll(ANSWER_RE)];
   const last = marks[marks.length - 1];
   if (!last) return false;
   const after = content.slice(last.index + last[0].length);
-  return !!after.trim() && !/^把握：[1-5]\/5\s*$/m.test(after) && !/⏳/.test(after) && !/^>\s*\[!/m.test(after) && !/^## /m.test(after);
+  return !!stripTemplate(after) && !/^把握：[1-5]\/5\s*$/m.test(after) && !/⏳/.test(after) && !/^>\s*\[!/m.test(after) && !/^## /m.test(after);
 }
 
 // ---------- 工具函数 ----------
@@ -1137,7 +1164,8 @@ function header(action, ctx) {
 
 const bankFormat = (n, first) => `${first}然后输出全部 ${n} 道题（第 1 题到第 ${n} 题），每道题前面单独一行写分隔符 ===第N题===（N 是题号），每道题严格用这个格式：
 ${QUESTION_FORMAT}
-题目会一道一道展示给我，所以题目之间不要互相泄露答案；后面的题可以比前面的难一点。`;
+题目会一道一道展示给我，所以题目之间不要互相泄露答案；后面的题可以比前面的难一点。
+一道题里有几个小问时，每个小问单独一行，写成 \`> 1. ……？\`、\`> 2. ……？\`（以问号结尾）；要我写命令的题，题型写「命令」。「**我的回答：**」后面什么都不要写，脚本会按题目自动放上作答模板（命令代码块、小问序号）。`;
 
 const ACTIONS = {
   today: (ctx) => header('今日学习', ctx) + `我今天的状态：${ctx.state}
@@ -1247,7 +1275,7 @@ ${ctx.dueToday.map((d) => `   - [[${d.link}]]（${d.which}，计划日期 ${d.da
 ${ctx.content}
 """
 
-${ctx.kind === '费曼' ? ACTIONS_FEYNMAN(ctx) : `请批改第 ${ctx.qno} 题最后一次「**我的回答…**」下面的内容（「把握：x/5」是我对这次回答的自评）。
+${ctx.kind === '费曼' ? ACTIONS_FEYNMAN(ctx) : `请批改第 ${ctx.qno} 题最后一次「**我的回答…**」下面的内容（「把握：x/5」是我对这次回答的自评）。回答可能带着脚本生成的模板：「命令：」代码块里是我写的命令，1. 2. 等序号对应题目里的同号小问；代码块或序号后面空着，表示那一项没答。
 ${ctx.answerKind === 'stuck' ? `我写的是「卡住了 / 不会 / 看答案」之类：
 - 还没写任何思路 → 请我先写出现在的思路（哪怕不完整），给一句方向性的引导；
 - 已经写了思路 → 给下一级提示（第一次给方向，第二次给关键步骤）；
@@ -1653,11 +1681,17 @@ async function prepareSubmit(tp, app, Notice, file) {
   if (!last) { new Notice('这个测验文件里找不到「我的回答」'); return null; }
   const after = content.slice(last.index + last[0].length);
   if (/⏳ (第 \d+ 题批改中|学生正在想问题)/.test(after)) { new Notice('这一题已经提交过了，正在批改'); return null; }
-  const answer = after.trim();
+  const answer = stripTemplate(after);
   if (!answer) { new Notice('先在最后一个「我的回答」下面写好回答（卡住了就写“卡住了”+思路）'); return null; }
+  const blanks = [...after.matchAll(EMPTY_SLOT_RE)].map((m) => `第 ${m[1]} 小问`);
+  if (after.search(EMPTY_CODE_RE) !== -1) blanks.unshift('命令');
+  if (blanks.length && !END_RE.test(answer) && !STUCK_RE.test(answer.replace(/^\d+[.、)）]\s*/, ''))) {
+    const go = await tp.system.suggester([`还有 ${blanks.join('、')} 没写，回去补`, '就这样提交（没写的算没答）'], [false, true], false, `${blanks.join('、')} 还空着`);
+    if (!go) return null;
+  }
   const heads = [...content.slice(0, last.index).matchAll(/^## 第\s*(\d+)\s*题/gm)];
   const qno = heads.length ? heads[heads.length - 1][1] : String(heads.length + 1);
-  const firstLine = answer.split('\n')[0].trim();
+  const firstLine = answer.split('\n')[0].trim().replace(/^\d+[.、)）]\s*/, '');
   const kind = ((app.metadataCache.getFileCache(file) || {}).frontmatter || {}).kind || '';
   const answerKind = END_RE.test(answer) ? 'end' : (kind !== '费曼' && STUCK_RE.test(firstLine)) ? 'stuck' : 'normal';
   let confidence = '';
@@ -1680,7 +1714,7 @@ async function runSubmit(app, Notice, ctx, file) {
   if (ctx.answerKind === 'normal' && ctx.bank.length) {
     const next = ctx.bank.shift();
     await writeBank(app, file.path, ctx.bank);
-    await appendToFile(app, file, `\n---\n${next.trim()}\n\n`);
+    await appendToFile(app, file, `\n---\n${withTemplate(next.trim())}\n\n`);
     hasNext = true;
     new Notice('➡️ 下一题已出现，这一题的反馈稍后自动补上', 4000);
   } else new Notice(`⏳ ${S.ai} 正在批改…`, 4000);
@@ -1699,7 +1733,7 @@ async function runSubmit(app, Notice, ctx, file) {
     return;
   }
   const { ctl, body } = parseOutput(out);
-  await replaceOrAppend(app, file, ph, body);
+  await replaceOrAppend(app, file, ph, withTemplate(body));
   if (ctl.STATUS && ctl.STATUS.includes('完成') && ctx.hasNext) {
     new Notice(`✅ 第 ${ctx.qno} 题已批改（后面还有题，测验继续）`, 4000);
     await logIssue(app, ctx, `批改第 ${ctx.qno} 题`, new Error('后面还有题，AI 却提前结束了测验；脚本已忽略这次结束'), '继续答下一题');
@@ -1780,8 +1814,9 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     if (file && action === 'review') fmLines.push(`chapter: "[[${file.path.replace(/\.md$/, '')}]]"`);
     fmLines.push(`created: ${tp.date.now('YYYY-MM-DD HH:mm')}`, 'status: 进行中', '---');
     const guide = ['> [!tip] 怎么答题', '> 在最后一个「我的回答」下面写答案，写完按 **Ctrl+Shift+S → 提交回答**，再选一下把握程度。下一题会立刻出现，上一题的反馈稍后自动补上。',
+      '> 要写命令的题下面有「命令：」代码块，把命令粘贴进去；有编号小问的题，在对应的 1. 2. 后面作答。',
       '> 卡住了就写「卡住了」+ 你现在的思路；想看答案写「看答案」；想提前结束写「结束」。'];
-    const quiz = await app.vault.create(ctx.quizPath, [...fmLines, ...guide, '', intro, intro ? '' : null, questions[0], '', ''].filter((x) => x !== null).join('\n'));
+    const quiz = await app.vault.create(ctx.quizPath, [...fmLines, ...guide, '', intro, intro ? '' : null, withTemplate(questions[0]), '', ''].filter((x) => x !== null).join('\n'));
     await writeBank(app, ctx.quizPath, questions.slice(1));
     await app.workspace.getLeaf(true).openFile(quiz);
     new Notice(`📝 ${kind}测验已开始（共 ${questions.length} 题）`, 5000);
