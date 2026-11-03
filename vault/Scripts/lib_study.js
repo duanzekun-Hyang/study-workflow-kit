@@ -73,6 +73,14 @@ const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
 const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
 const STUCK_RE = /^(卡住了|卡住|不会|没思路|看答案)/;
 const END_RE = /^结束[。.!！]?$/;
+// 最后一个「我的回答」下面写了内容、还没提交（后面没有把握、批改中提示、反馈框或总结）
+function hasPendingAnswer(content) {
+  const marks = [...String(content).matchAll(ANSWER_RE)];
+  const last = marks[marks.length - 1];
+  if (!last) return false;
+  const after = content.slice(last.index + last[0].length);
+  return !!after.trim() && !/^把握：[1-5]\/5\s*$/m.test(after) && !/⏳/.test(after) && !/^>\s*\[!/m.test(after) && !/^## /m.test(after);
+}
 
 // ---------- 工具函数 ----------
 function findProjectDir(app, startDir) {
@@ -984,11 +992,11 @@ ${ctx.answerKind === 'stuck' ? `我写的是「卡住了 / 不会 / 看答案」
 - 已经写了思路 → 给下一级提示（第一次给方向，第二次给关键步骤）；
 - 只有我明确写「看答案」时才给完整答案（这道题判为 ❌）。
 输出最后单独一行写：**我的回答（补充）：**` : ctx.answerKind === 'end' ? '我写了「结束」，要提前结束测验：不再批改，直接按下面的「结束时」处理。' : `用 \`> [!success] ✅ 正确\`、\`> [!warning] ⚠️ 部分正确\` 或 \`> [!failure] ❌ 不正确\` 提示框给反馈：指出对的地方和问题，简短、具体、鼓励但不放水；把握 ≥4 却答错时，在反馈里点明「高把握错误」。
-${ctx.hasNext ? '下一题脚本已经展示给我了，你只输出这道题的反馈，不要出新题。' : `题库里已经没有预先出好的题了：
+${ctx.hasNext ? '下一题脚本已经展示给我了，测验还没结束：你只输出这道题的反馈，不要出新题，不要写「测验总结」，不要修改任何文件，也不要输出 STATUS 行。' : `题库里已经没有预先出好的题了：
 - 如果这次测验已答题数还不够（读后测验约 ${S.quizQuestions} 题；复习按文件开头的计划），在反馈后空一行，再出一道新题，格式：
 ${QUESTION_FORMAT}
 - 否则在反馈后按下面的「结束时」处理。`}`}
-
+${ctx.hasNext && ctx.kind !== '费曼' ? '' : `
 结束时：
 a. 输出「## 测验总结」：每题的判定和把握表格、得分（✅=1、⚠️=0.5、❌=0，写成 x/总题数）、高把握错误、暴露出的薄弱点、新增了几张待审卡片（提醒我去 卡片/待审.md 修改后移到正式卡片文件）；
 b. 修改文件（只能改这些）：
@@ -996,7 +1004,7 @@ b. 修改文件（只能改这些）：
    - 进度.md：读后测验 → 该${ctx.unit}状态「已测验」，学习日期 = 今天，复习 D+1 / D+3 / D+7 填具体日期，填得分；复习测验 → 只给这次复习文件开头「本次复习」列出的${ctx.unit}，在这次做的那个复习日期后加 ✅（没列出的不要动）；如果这次复习是过期才做的，把这个${ctx.unit}后面还没到的复习日期从今天起重新算（D+3 的那次 = 今天 + 2 天，D+7 的那次 = 今天 + 4 天），已经过去的日期也一样顺延，间隔不能因为拖延被压缩；三次都完成且没有待巩固薄弱点时改为「已掌握」，否则「复习中」；
    - 进度.md 的薄弱点：新增这次暴露的问题（来源链接到这个测验文件，高把握错误要标出），答好的改为「已巩固」；学习日志加一行；不要碰「把握校准」一节；
    - 卡片/待审.md：为这次 ❌、⚠️ 和高把握错误的每个**知识点**（不是照抄题目）在文件末尾追加一张卡片草稿，格式是单独一行 \`问题::答案\`（问题只问一个点、答案一句话说完，不能换行，不要加标签），在这批卡片前面加一行 \`### ${ctx.today} 来自 [[测验文件完整路径]]\`；全对就不追加。绝对不要修改 卡片/ 里的其他文件；
-c. 输出的最后一行单独写：STATUS: 已完成`}`,
+c. 输出的最后一行单独写：STATUS: 已完成`}`}`,
 
   sync: (ctx) => header('同步提问', ctx) + `步骤：
 1. 找出 问答/ 里所有 reviewed: false 的笔记。没有就只输出：NONE: 没有新的划线提问
@@ -1335,7 +1343,11 @@ async function study(tp) {
   // 菜单只放「学习本身」的几项，其余收进「⋯ 更多」
   const items = [];
   if (projectDir !== null) {
-    if (fmOf(active).type === '测验' && fmOf(active).status !== '已完成') items.push(['✅ 提交回答', 'submit']);
+    if (fmOf(active).type === '测验') {
+      let pending = fmOf(active).status !== '已完成';
+      if (!pending) { try { pending = hasPendingAnswer(await app.vault.read(active)); } catch (_) {} }
+      if (pending) items.push(['✅ 提交回答', 'submit']);
+    }
     let hint = '';
     try { hint = decideNext(await gatherInfo(app, { ...baseCtx, filePath: active ? active.path : '' }, active ? active.path : '')).label; } catch (_) {}
     items.push([`▶ 继续学习${hint ? `（下一步：${hint}）` : ''}`, 'continue']);
@@ -1379,6 +1391,8 @@ async function prepareSubmit(tp, app, Notice, file) {
 }
 
 async function runSubmit(app, Notice, ctx, file) {
+  if ((((app.metadataCache.getFileCache(file) || {}).frontmatter) || {}).status === '已完成')
+    await app.fileManager.processFrontMatter(file, (f) => { f.status = '进行中'; });
   const ph = ctx.kind === '费曼' ? '> [!abstract] ⏳ 学生正在想问题……' : `> [!abstract] ⏳ 第 ${ctx.qno} 题批改中……（可以先做下一题）`;
   const insert = (ctx.confidence ? `\n\n把握：${ctx.confidence}/5` : '') + `\n\n${ph}\n`;
   await appendToFile(app, file, insert);
@@ -1406,7 +1420,10 @@ async function runSubmit(app, Notice, ctx, file) {
   }
   const { ctl, body } = parseOutput(out);
   await replaceOrAppend(app, file, ph, body);
-  if (ctl.STATUS && ctl.STATUS.includes('完成')) {
+  if (ctl.STATUS && ctl.STATUS.includes('完成') && ctx.hasNext) {
+    new Notice(`✅ 第 ${ctx.qno} 题已批改（后面还有题，测验继续）`, 4000);
+    await logIssue(app, ctx, `批改第 ${ctx.qno} 题`, new Error('后面还有题，AI 却提前结束了测验；脚本已忽略这次结束'), '继续答下一题');
+  } else if (ctl.STATUS && ctl.STATUS.includes('完成')) {
     await app.fileManager.processFrontMatter(file, (f) => { f.status = '已完成'; });
     await app.vault.adapter.remove(bankPath(file.path)).catch(() => {});
     await updateCalibration(app, ctx.projectDir).catch(() => {});
