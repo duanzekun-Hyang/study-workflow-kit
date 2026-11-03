@@ -14,8 +14,8 @@ const { Buffer } = require('buffer');
 // 个人设置在库根目录的「学习设置.md」（第一次运行时自动生成，升级套件不会覆盖它）
 const SETTINGS_FILE = '学习设置.md';
 const os = require('os');
-const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '', checkShell: 'bash' };
-const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost' };
+const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '', checkShell: 'bash', reviewCap: 6, resumeDays: 3 };
+const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost', 每日复习上限: 'reviewCap', 中断提醒天数: 'resumeDays' };
 const S = { ...DEFAULTS };
 let AI = null;
 // 共用的 AI 后端模块（Scripts/lib_ai.js），每次重新加载，改了设置或升级套件后立即生效
@@ -48,7 +48,7 @@ async function loadSettings(app) {
   const all = [...Object.entries(AI.AI_KEYS).map(([k, [, d]]) => [k, d]), ...Object.entries(KEYS).map(([k, v]) => [k, DEFAULTS[v]])];
   let f = app.vault.getAbstractFileByPath(SETTINGS_FILE);
   if (!f) {
-    f = await app.vault.create(SETTINGS_FILE, `---\n${all.map(([k, d]) => yamlLine(k, d)).join('\n')}\n---\n# 学习设置\n\n${AI.AI_HELP}\n- **项目文件夹**：新建的学习项目放在哪个文件夹下\n- **测验题数**：读后测验出几道题\n- **批改模型**：留空 = 默认模型；填 haiku = 用快速模型（各后端自动换成对应的快速模型）\n- **划线提问模型**：haiku = 快速模型；觉得回答不够好就改成 sonnet 或留空（= 默认模型）\n- **自动快照**：装了 Obsidian Git 时，AI 改文件前先自动提交一次\n${CHECK_HELP}\n\n升级学习工作流套件时不会覆盖这个文件；新版本增加的设置项会自动补到上面。\n`);
+    f = await app.vault.create(SETTINGS_FILE, `---\n${all.map(([k, d]) => yamlLine(k, d)).join('\n')}\n---\n# 学习设置\n\n${AI.AI_HELP}\n- **项目文件夹**：新建的学习项目放在哪个文件夹下\n- **测验题数**：读后测验出几道题\n- **批改模型**：留空 = 默认模型；填 haiku = 用快速模型（各后端自动换成对应的快速模型）\n- **划线提问模型**：haiku = 快速模型；觉得回答不够好就改成 sonnet 或留空（= 默认模型）\n- **自动快照**：装了 Obsidian Git 时，AI 改文件前先自动提交一次\n- **每日复习上限**：到期复习堆积时，一次「今日复习」最多复习几项（最早到期的先做，其余顺延到明天）\n- **中断提醒天数**：隔了几天没学，菜单最上面会出现「🧭 接上次的进度」\n${CHECK_HELP}\n\n升级学习工作流套件时不会覆盖这个文件；新版本增加的设置项会自动补到上面。\n`);
   }
   let fm = (app.metadataCache.getFileCache(f) || {}).frontmatter || {};
   const missing = all.filter(([k]) => !(k in fm));
@@ -59,6 +59,7 @@ async function loadSettings(app) {
   Object.assign(S, DEFAULTS, AI.readAISettings(fm));
   for (const [k, v] of Object.entries(KEYS)) if (fm[k] !== undefined && fm[k] !== null) S[v] = fm[k];
   S.quizQuestions = Number(S.quizQuestions) || 5;
+  S.reviewCap = Math.max(1, Number(S.reviewCap) || 6); S.resumeDays = Math.max(1, Number(S.resumeDays) || 3);
   S.gradeModel = S.gradeModel || ''; S.askModel = S.askModel || '';
   S.checkMode = normCheckMode(S.checkMode); S.sshHost = String(S.sshHost || '').trim();
   S.ai = AI.label(S);
@@ -276,6 +277,14 @@ ${PROBE_START}
 （还没有探测）
 ${PROBE_STOP}
 
+## 资料与版本
+> 资料（书、课程、视频、官方文档）是按某个软件版本写的，你练习用的环境可能是另一个版本，命令、界面、默认值就会对不上。
+> 每份资料一行；「一致吗」写 ✅ / ⚠️ 不一致 / ？ 不确定。⚠️ 的行，AI 写讲义时会按**你的环境版本**讲，并标出和资料不一样的地方；开始新一${skill ? '课' : '章'}前也会提醒你。
+> 导入书籍、生成路线图时 AI 会帮你补这张表，你确认后改。
+
+| 资料 | 资料的版本（版次 / 出版年 / 录制时间） | 资料基于的软件版本 | 我环境里的版本 | 一致吗 |
+|---|---|---|---|---|
+
 ## 三、准备清单
 > 写法：\`- [ ] 要做什么 · 第 NN ${skill ? '课' : '章'}前 · 确认方法：……\`
 > - 没写「第 NN ${skill ? '课' : '章'}前」的项，开始第一${skill ? '课' : '章'}前就要完成；写了的，开始那一${skill ? '课' : '章'}前要完成。写了「可选」的项不会拦你。
@@ -396,6 +405,11 @@ async function readiness(app, ctx, stage, opts = {}) {
     if (rows.length && unitNo === null) warns.push(`进度表里没有「未开始」的${U}了。要加新内容可以用「💬 给 AI 留言」`);
   }
 
+  // 资料版本和环境版本对不上（建议先确认讲义按哪个版本讲）
+  if ((stage === 'next' || stage === 'status') && prep.exists) for (const v of versionMismatches(prep.text)) warns.push(`资料版本和环境不一致：${v}。确认讲义要按你的环境版本讲（准备.md「资料与版本」）`);
+  // 隔了很久没学：先接上次的进度，确认环境还在
+  if ((stage === 'next' || stage === 'status') && opts.today && opts.gapDays >= S.resumeDays) warns.push(`已经 ${opts.gapDays} 天没学了：先选「🧭 接上次的进度」，看看停在哪、环境还在不在、到期复习有多少`);
+
   // 第 3 层：前面的课 / 章是否学完（建议，不强制）
   if (stage === 'next' && unitNo !== null) {
     for (const r of rows.filter((x) => x.no !== null && x.no < unitNo && x.status === '读前')) {
@@ -413,7 +427,7 @@ async function readiness(app, ctx, stage, opts = {}) {
         const cells = line.split('|').slice(4, 7).map((c) => c.trim());
         if (cells.some((c) => /^\d{4}-\d{2}-\d{2}$/.test(c) && c <= today)) late.push(line.match(/\[\[([^\]|]+)\]\]/)[1].split('/').pop());
       }
-      if (late.length) warns.push(`有 ${late.length} 项到期的复习没做（${late.slice(0, 3).join('、')}${late.length > 3 ? '…' : ''}）：先复习再学新的，记得更牢`);
+      if (late.length) warns.push(`有 ${late.length} 项到期的复习没做（${late.slice(0, 3).join('、')}${late.length > 3 ? '…' : ''}）：先复习再学新的，记得更牢${late.length > S.reviewCap ? `。堆得多也不用一次做完：每次「🔁 今日复习」最多 ${S.reviewCap} 项，最早到期的先做` : ''}`);
     }
   }
 
@@ -425,6 +439,45 @@ async function readiness(app, ctx, stage, opts = {}) {
     else if (c.hasScript && c.pass !== null && c.pass < c.total) warns.push(`这一课的验收没全部通过（${c.pass} / ${c.total}）：建议先修好再测验`);
   }
   return { blocks, warns, unitNo, prep, rows, U };
+}
+
+// ---------- 复习爆仓规则 ----------
+// 到期复习一多，人很容易直接放弃。规则：每天最多复习「每日复习上限」项，最早到期的先做；其余不丢，留到明天接着排。
+// 过期很久的复习做完后，后面的复习日期从完成那天重新算（间隔不能因为拖延被压缩）。
+function dueReviews(progress, today) {
+  const due = [];
+  for (const line of String(progress || '').split('\n').filter((l) => /^\|\s*\[\[/.test(l))) {
+    const cells = line.split('|');
+    const link = (line.match(/\[\[([^\]|]+)\]\]/) || [])[1];
+    const names = ['D+1', 'D+3', 'D+7'];
+    for (let k = 0; k < 3; k++) {
+      const c = (cells[4 + k] || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(c) && c <= today) { due.push({ link, date: c, which: names[k] }); break; }   // 每课只取最早没完成的一次
+    }
+  }
+  return due.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+// ---------- 中断后的恢复入口 ----------
+// 最近一次学习的日期：学习日志里最大的日期，和 测验/ 文件名里的日期（YYYYMMDD）取较晚的
+function lastStudyDate(progress, quizNames, today) {
+  const dates = [];
+  const logPart = String(progress || '').split(/\n## 学习日志/)[1] || '';
+  for (const m of logPart.matchAll(/(\d{4}-\d{2}-\d{2})/g)) dates.push(m[1]);
+  for (const n of quizNames || []) { const m = n.match(/(\d{4})(\d{2})(\d{2})-\d{4}/); if (m) dates.push(`${m[1]}-${m[2]}-${m[3]}`); }
+  const ok = dates.filter((d) => d <= today).sort();
+  return ok.length ? ok[ok.length - 1] : null;
+}
+
+// ---------- 资料版本 ----------
+// 准备.md「资料与版本」表：| 资料 | 资料的版本 | 资料基于的软件版本 | 我环境里的版本 | 一致吗 |。一致吗 写 ⚠️ 或「不一致」时提醒
+function versionMismatches(prepText) {
+  const sec = (String(prepText || '').replace(/\r/g, '').match(/## 资料与版本\n([\s\S]*?)(?=\n## |$)/) || [])[1] || '';
+  return sec.split('\n').filter((l) => /^\|/.test(l) && !/^\|\s*-/.test(l) && !/^\|\s*资料\s*\|/.test(l))
+    .map((l) => l.split('|').slice(1, -1).map((c) => c.trim()))
+    .filter((c) => c.length >= 5 && /⚠️|不一致|❌/.test(c[4]))
+    .map((c) => `${c[0]}：资料按 ${c[2] || '?'}，你的环境是 ${c[3] || '?'}`);
 }
 
 function readinessReport(r, title) {
@@ -616,6 +669,8 @@ ${skill ? `- 如果 \`资料/\` 里有参考书：规划路线图和编写讲义
 - 命令要能在 准备.md 记录的「终端shell」里直接运行。需要 bash 专有语法（如 \`<(...)\`、\`[[ ]]\`、数组）而终端不是 bash 时，先写一步「输入 \`bash\` 回车」。
 - 发现某一步缺前置条件（环境信息没填、需要的软件或端口还没准备、前一${skill ? '课' : '章'}没学完）时，不要自己假设后继续：在输出里明确告诉我缺什么。课程需要新的准备时，在 准备.md「准备清单」末尾追加一项 \`- [ ] 要做什么 · 第 NN ${skill ? '课' : '章'}前 · 确认方法：……\`。
 - 我告诉你环境变了（换机器、配好 SSH、换了登录方式）时，提醒我更新 准备.md 并重新做环境探测。
+- 资料（书、课程、视频、文档）基于的软件版本和我环境里的版本记在 准备.md「资料与版本」。不一致（⚠️）时按**我环境里的版本**讲，并用 \`> [!note] 版本差异\` 标出资料的写法和实际的区别；发现新的不一致时在表里补一行。
+- 复习堆积时不要让我一次补完：每次复习最多「学习设置.md」里「每日复习上限」那么多项，最早到期的先做，其余顺延；过期才做的复习，后面的复习日期从完成那天重新算。
 
 ## 文件夹约定
 | 位置 | 内容 | 谁来写 |
@@ -768,13 +823,30 @@ const ACTIONS = {
 步骤：
 ${ctx.prepStatus || ''}
 1. 查看：准备.md（准备清单里还没勾的项）、进度.md（到期复习、各${ctx.unit}状态、薄弱点、学习日志）、测验/ 里 status: 进行中 的测验、章节/ 里还没完成的笔记（读前问题写了但总结没写、${ctx.skill ? '实操没验收、' : ''}总结写了但没测验）、问答/ 里 reviewed: false 的数量、卡片/待审.md 里还没处理的卡片草稿数量。
-2. 按我今天的状态排一个现实的计划，顺序：⓪ 如果上面的前置检查有 🛑 项，第一项就是完成它们（写清楚去 [[准备.md 的完整路径]] 做什么、怎么确认），而且不要安排「开始新的${ctx.unit}」 ① 没做完的测验 ② 刷到期卡片（只要正式卡片文件里有卡片就加这一项，菜单「Ctrl+Shift+S → 🃏 刷到期卡片」，约 5 分钟）③ 到期（含过期）的复习 ④ 有待审卡片时加「审卡片」（打开 [[卡片/待审.md 的完整路径]]，改好后剪切到正式卡片文件） ⑤ 正在学的${ctx.unit}的下一步 ⑥ 时间够才开始新的${ctx.unit}。很累时只安排复习和最轻的一步；只有 15 分钟时最多 2 项。
+到期复习（脚本算好的，最早到期的在前；每次「今日复习」最多 ${ctx.reviewCap} 项，其余顺延到下一次，不会丢）：
+${ctx.dueList}
+2. 按我今天的状态排一个现实的计划，顺序：⓪ 如果上面的前置检查有 🛑 项，第一项就是完成它们（写清楚去 [[准备.md 的完整路径]] 做什么、怎么确认），而且不要安排「开始新的${ctx.unit}」 ① 没做完的测验 ② 刷到期卡片（只要正式卡片文件里有卡片就加这一项，菜单「Ctrl+Shift+S → 🃏 刷到期卡片」，约 5 分钟）③ 到期（含过期）的复习：写成「Ctrl+Shift+S → 🔁 今日复习（本次 X 项）」一项，X = 上面标「✔ 本次」的数量；顺延的项数在概况里写一句「还有 N 项顺延，明天接着做」，不要让我今天全部补完 ④ 有待审卡片时加「审卡片」（打开 [[卡片/待审.md 的完整路径]]，改好后剪切到正式卡片文件） ⑤ 正在学的${ctx.unit}的下一步 ⑥ 时间够才开始新的${ctx.unit}。很累时只安排复习和最轻的一步；只有 15 分钟时最多 2 项。
 3. 不要修改任何文件。
 输出 今日.md 的全部内容（Markdown）：
 - 第一行：# 今日学习 ${ctx.today}
 - 一行概况（连续学习了几天、待复习几项、待审卡片几张、未同步提问几条，从学习日志推算，算不出就省略）；
 - 「## 计划」：用 - [ ] 任务清单，每项写：要做什么（带完整路径的 [[链接]]）、预计几分钟、具体按哪个菜单（例如「Ctrl+Shift+S → 🔁 今日复习」）；
 - 「## 今天的重点」：1～2 条最该注意的薄弱点（没有就省略）。`,
+
+  resume: (ctx) => header('中断后接上次的进度', ctx) + `我已经 ${ctx.gapDays} 天没学了（上次学习：${ctx.lastDate}），今天的状态：${ctx.state}。帮我接上，不要让我一回来就面对一大堆任务。
+${ctx.prepStatus || ''}
+到期复习（脚本算好的，最早到期的在前；每次最多 ${ctx.reviewCap} 项，其余顺延）：
+${ctx.dueList}
+步骤：
+1. 查看：进度.md（各${ctx.unit}状态、学习日志最后几行、薄弱点）、章节/ 里最近在学的那篇笔记（哪些部分写了、哪些没写）、测验/ 里 status: 进行中 的测验、准备.md（环境档案、环境探测日期、没勾的准备项、资料与版本）${ctx.skill ? '、实操/ 里最近一课的验收结果' : ''}。
+2. 不要修改任何文件。
+输出 今日.md 的全部内容（Markdown）：
+- 第一行：# 接上次的进度 ${ctx.today}
+- 「## 上次停在哪」：上次学习的日期、在学哪一${ctx.unit}（完整路径 [[链接]]）、这一${ctx.unit}做到了哪一步（读前问题 / 讲义 / ${ctx.skill ? '实操 / 验收 / ' : ''}总结 / 测验），有没有没做完的测验；用 2～3 句话帮我回忆这一${ctx.unit}在讲什么（只说主题，不给测验答案）。
+- 「## 环境还在吗」：${ctx.skill ? `练习环境可能在这 ${ctx.gapDays} 天里变了（服务器到期、重装、改过配置、登录方式变了）。列出 2～4 条只读的确认命令（按 准备.md 记录的终端 shell 写），每条写预期看到什么；隔了 7 天以上或环境探测日期很旧时，第一条就是「🧰 学习准备 → 🔍 重新做一次环境探测」。` : '资料是否还在、准备.md 里有没有没勾的项；纯读书没有练习环境时写一句「不需要」。'}
+- 「## 先热身」：一个 5 分钟的小回忆任务（例如合上笔记写出上一${ctx.unit}的 3 个要点），不要给答案。
+- 「## 计划」：用 - [ ] 任务清单，按我今天的状态最多 3 项：① 热身 ② 到期复习（只做上面标「✔ 本次」的，写成「Ctrl+Shift+S → 🔁 今日复习」）③ 接着学上次那一${ctx.unit}的下一步；时间够才加「开始新的${ctx.unit}」。每项写预计几分钟和按哪个菜单。
+- 「## 顺延的事」：还没排进今天的到期复习、没做完的事，一句话说明它们没丢，之后几天会接着排。`,
 
   roadmap: (ctx) => header('生成路线图', ctx) + `步骤：
 1. 先读 准备.md 的「环境档案」「环境探测结果」「备注」：课程必须在这个环境里可行（机器配置、终端 shell、能否 sudo、不能动的服务、AI 不能直接登录时实操结果靠我贴回）。
@@ -785,7 +857,8 @@ ${ctx.prepStatus || ''}
    - 已经有 路线图.md 和学习记录时：保留已学过的课（进度表里状态不是「未开始」的），只调整后面的课，进度表同步增删对应行；
    - 开头写「学完后你能做到什么」和一行「练习环境：见 [[${ctx.projectDir}/准备]]」，不要在路线图里重复环境信息或写环境准备步骤；
    - 课程需要、但环境里还没有的准备（要装的软件、要开的端口、要配好的 SSH、要做的快照等），追加到 准备.md「准备清单」末尾，每项一行：\`- [ ] 要做什么（为什么需要）· 第 NN 课前 · 确认方法：一条能看到结果的命令或现象\`，NN 是第一次需要它的课；只是建议的项写「可选」。已有的项不要重复，不要改我已经勾选的项；
-   - 课程内容以当前主流、官方推荐的做法为准，拿不准时联网搜索核对。
+   - 课程内容以当前主流、官方推荐的做法为准，拿不准时联网搜索核对；
+   - 在 准备.md「资料与版本」表里为每份参考资料（参考书、主要官方文档）补一行：资料的版本、它基于的软件版本、我环境里的版本（看环境档案的「系统」和环境探测结果，查不到写「？」）、一致吗（✅ / ⚠️ 不一致 / ？）。已有的行不要改。版本不一致会影响课程时，在输出里提醒我。
 2. 在 进度.md 的进度表里为每课加一行，第一列写 [[${ctx.projectDir}/章节/<两位序号>-<课名>]]，状态「未开始」（笔记稍后才会创建）。
 3. 学习日志加一行。
 输出：3～6 行简短说明（几个模块几课、建议每周学几课、从哪里开始），最后一行单独写：
@@ -801,6 +874,7 @@ OPEN: 路线图.md`,
      · 读前问题 3～5 个（只写问题，每个下面留一行「   - 我的猜测：」给我填）；
      · 如果 资料/ 里有参考书：按路线图里这一课的「参考」找到对应章节，以它为主要依据，讲义开头写「参考：[[章节完整路径]]」；
      · 讲义：通俗、循序渐进；新内容先给一个完整的例子示范，再讲规律；命令写完整并给出预期输出；危险操作用 \`> [!warning]\`；适合画图的流程或结构用 mermaid 画；末尾「参考资料」列官方文档链接（用 WebSearch/WebFetch 核对关键命令和参数）；
+     · 准备.md「资料与版本」里标了 ⚠️ 的资料：讲义按我环境里的版本讲，和资料不一样的地方用 \`> [!note] 版本差异\` 标出（资料怎么写、你的环境里实际是什么）；
      · 讲义和实操里的命令要能在 准备.md 记录的「终端shell」里直接运行；用到 bash 专有语法而终端不是 bash 时，先写一步「输入 bash 回车」；
      · 实操任务 2～4 个，每个都有明确的验收标准，只用 准备.md 里已经具备的条件就能完成；需要新条件（软件、端口、权限）时，在 准备.md「准备清单」末尾追加一项「第 NN 课前」，并在输出里提醒我先做；
      · 按 CLAUDE.md 的「自动验收脚本规范」写 实操/<两位序号>-check.sh，对每个实操任务做只读检查；
@@ -837,14 +911,13 @@ STOP: 请先在「我的总结」里自己写 5 行左右，再提交
 
   recall: (ctx) => header('今日复习', ctx) + `复习测验文件由脚本创建，路径是：${ctx.quizPath}
 步骤：
-1. 在进度表里找出所有「复习日期 ≤ 今天、且还没打 ✅」的复习项（包括过期的）。
-2. 如果没有，不要修改任何文件，只输出一行：
-NONE: 今天没有要复习的。下一次复习：<日期> <${ctx.unit}名>
-3. 如果有：设计复习题。每个到期${ctx.unit}先有一道「不看书，用自己的话说出本${ctx.unit} 3 个要点」，再加 1～2 道题，优先考它的「待巩固」薄弱点（标了「高把握错误」的最优先）${ctx.kindHint}。多个${ctx.unit}的题交错排列，不要一个${ctx.unit}考完再考下一个。
+1. 这次只复习下面这些（脚本按「最早到期的先做」挑好了，每次最多 ${ctx.reviewCap} 项；其余到期的留到下一次，不要放进这次）：
+${ctx.dueToday.map((d) => `   - [[${d.link}]]（${d.which}，计划日期 ${d.date}${d.date < ctx.today ? `，已过期 ${daysBetween(d.date, ctx.today)} 天` : ''}）`).join('\n')}
+2. 设计复习题。每个到期${ctx.unit}先有一道「不看书，用自己的话说出本${ctx.unit} 3 个要点」，再加 1～2 道题，优先考它的「待巩固」薄弱点（标了「高把握错误」的最优先）${ctx.kindHint}。多个${ctx.unit}的题交错排列，不要一个${ctx.unit}考完再考下一个。
    **出题前先读 测验/ 里这些${ctx.unit}以前的测验和复习文件**，同一个知识点换角度出变式题（换场景、换数据、反过来问、改成应用或排障），不要重复或只改几个字。
 输出：${bankFormat('N', `先写一个提示框：
 > [!info] 本次复习：[[到期${ctx.unit}1完整路径]]、[[...]]
-> 计划：共 N 题。
+> 计划：共 N 题。${ctx.dueList.includes('… 顺延') ? '还有到期复习顺延到下一次（每次最多 ' + ctx.reviewCap + ' 项，最早到期的先做）。' : ''}
 `)}`,
 
   grade: (ctx) => header('批改', ctx) + `我正在测验文件 ${ctx.filePath} 里答题，下面是这个文件的全部内容。不要修改这个测验文件，你的输出会被脚本放到第 ${ctx.qno} 题我的回答下面。
@@ -867,7 +940,7 @@ ${QUESTION_FORMAT}
 a. 输出「## 测验总结」：每题的判定和把握表格、得分（✅=1、⚠️=0.5、❌=0，写成 x/总题数）、高把握错误、暴露出的薄弱点、新增了几张待审卡片（提醒我去 卡片/待审.md 修改后移到正式卡片文件）；
 b. 修改文件（只能改这些）：
    - 对应${ctx.unit}笔记的「测验记录」：读后测验把这次测验那一行的「进行中」改成得分；复习测验追加一行「- 日期 复习：[[测验文件完整路径]] 得分」；
-   - 进度.md：读后测验 → 该${ctx.unit}状态「已测验」，学习日期 = 今天，复习 D+1 / D+3 / D+7 填具体日期，填得分；复习测验 → 到期的复习日期后加 ✅，三次都完成且没有待巩固薄弱点时改为「已掌握」，否则「复习中」；
+   - 进度.md：读后测验 → 该${ctx.unit}状态「已测验」，学习日期 = 今天，复习 D+1 / D+3 / D+7 填具体日期，填得分；复习测验 → 只给这次复习文件开头「本次复习」列出的${ctx.unit}，在这次做的那个复习日期后加 ✅（没列出的不要动）；如果这次复习是过期才做的，把这个${ctx.unit}后面还没到的复习日期从今天起重新算（D+3 的那次 = 今天 + 2 天，D+7 的那次 = 今天 + 4 天），已经过去的日期也一样顺延，间隔不能因为拖延被压缩；三次都完成且没有待巩固薄弱点时改为「已掌握」，否则「复习中」；
    - 进度.md 的薄弱点：新增这次暴露的问题（来源链接到这个测验文件，高把握错误要标出），答好的改为「已巩固」；学习日志加一行；不要碰「把握校准」一节；
    - 卡片/待审.md：为这次 ❌、⚠️ 和高把握错误的每个**知识点**（不是照抄题目）在文件末尾追加一张卡片草稿，格式是单独一行 \`问题::答案\`（问题只问一个点、答案一句话说完，不能换行，不要加标签），在这批卡片前面加一行 \`### ${ctx.today} 来自 [[测验文件完整路径]]\`；全对就不追加。绝对不要修改 卡片/ 里的其他文件；
 c. 输出的最后一行单独写：STATUS: 已完成`}`,
@@ -914,7 +987,7 @@ function ACTIONS_FEYNMAN(ctx) {
 }
 
 const LABELS = { today: '排今日计划', roadmap: '生成路线图', next: '准备新一课', review: '检查总结', grade: '批改',
-  recall: '准备复习', sync: '同步提问', map: '更新知识地图', message: '处理留言' };
+  recall: '准备复习', resume: '整理上次的进度', sync: '同步提问', map: '更新知识地图', message: '处理留言' };
 
 // ---------- 主流程 ----------
 async function study(tp) {
@@ -944,18 +1017,25 @@ async function study(tp) {
   // 项目的 准备.md：环境档案覆盖全局的验收设置，并给 AI 一行环境说明
   let prep = { exists: false, fm: {}, items: [] };
   let ready = { blocks: [], warns: [] };
+  let progress = '', lastDate = null, gapDays = 0, due = [];
   if (projectDir !== null) {
+    progress = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+    const quizNames = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(rel('测验/'))).map((f) => f.basename);
+    lastDate = lastStudyDate(progress, quizNames, today);
+    gapDays = lastDate ? daysBetween(lastDate, today) : 0;
+    due = dueReviews(progress, today);
     prep = await readPrep(app, projectDir);
     if (!isEmpty(prep.fm.验收方式)) S.checkMode = normCheckMode(prep.fm.验收方式);
     if (!isEmpty(prep.fm.SSH主机)) S.sshHost = String(prep.fm.SSH主机).trim();
     S.checkShell = /^(bash|sh|dash|zsh|ksh|ash)$/.test(String(prep.fm.验收解释器 || '').trim()) ? String(prep.fm.验收解释器).trim() : 'bash';
-    ready = await readiness(app, { projectDir, skill, filePath, prep }, 'next', { today });
+    ready = await readiness(app, { projectDir, skill, filePath, prep }, 'next', { today, gapDays });
   }
   const hasRoadmap = projectDir !== null && skill && await app.vault.adapter.exists(rel('路线图.md'));
 
   const items = [];
   if (projectDir !== null) {
     if (isQuiz && fm.status !== '已完成') items.push(['✅ 提交回答', 'submit']);
+    if (gapDays >= S.resumeDays) items.push([`🧭 接上次的进度（已经 ${gapDays} 天没学：停在哪、环境还在吗、下一步）`, 'resume']);
     if (ready.blocks.length) items.push([`🧰 学习准备（还差 ${ready.blocks.length} 项必须完成，先做这个）`, 'prep']);
     if (skill && !hasRoadmap) items.push(['🧭 生成路线图（准备好之后）', 'roadmap']);
     items.push(['☀️ 今日学习（排好今天的计划）', 'today']);
@@ -966,7 +1046,7 @@ async function study(tp) {
     if (isChapter) items.push(['📝 总结写好了 → 检查并开始测验', 'review']);
     if (isChapter) items.push(['🎓 费曼讲解（可选：讲给新手听，AI 追问 3 次）', 'feynman']);
     items.push(['▶️ 开始新一课 / 新一章', 'next']);
-    items.push(['🔁 今日复习', 'recall']);
+    items.push([due.length ? `🔁 今日复习（到期 ${due.length} 项${due.length > S.reviewCap ? `，这次做最早的 ${S.reviewCap} 项` : ''}）` : '🔁 今日复习', 'recall']);
     items.push(['🃏 刷到期卡片', 'cards']);
     items.push(['🔄 同步划线提问（分析卡点、更新薄弱点）', 'sync']);
     items.push(['🗺️ 更新知识地图（Canvas）', 'map']);
@@ -997,7 +1077,7 @@ async function study(tp) {
   if (action === 'cards') { runCardsReview(app, Notice); return selection; }
   if (action === 'feynman') { await startFeynman(tp, app, Notice, projectDir, file); return selection; }
   const ctx = {
-    today, projectDir, filePath, skill, unit: skill ? '课' : '章', name, prep, envLine: projectDir !== null ? envLine(prep) : '',
+    today, projectDir, filePath, skill, unit: skill ? '课' : '章', name, prep, envLine: projectDir !== null ? envLine(prep) : '', gapDays, lastDate,
     kindHint: skill ? '；技能模式要包含命令题和排障场景题（例如「服务启动失败，你会依次检查什么？」）' : '',
   };
   if (action === 'prep') { await prepMenu(tp, app, Notice, ctx); return selection; }
@@ -1011,12 +1091,25 @@ async function study(tp) {
 
   // 前置检查：前一步没完成就开始后一步，会把错误带下去
   if (action === 'roadmap' && !(await gate(tp, app, Notice, ctx, 'roadmap'))) return selection;
-  if (action === 'next' && !(await gate(tp, app, Notice, ctx, 'next'))) return selection;
+  if (action === 'next' && !(await gate(tp, app, Notice, ctx, 'next', { gapDays }))) return selection;
   if (action === 'review' && isChapter) {
     const no = (file.basename.match(/^(\d+)/) || [])[1];
     if (!(await gate(tp, app, Notice, ctx, 'review', { unitNo: no ? Number(no) : null }))) return selection;
   }
-  if (action === 'today') ctx.prepStatus = '前置检查（脚本算好的，开始新内容前要满足）：\n' + readinessReport(ready, '准备情况').replace(/\*\*/g, '');
+  if (action === 'today' || action === 'resume') ctx.prepStatus = '前置检查（脚本算好的，开始新内容前要满足）：\n' + readinessReport(ready, '准备情况').replace(/\*\*/g, '');
+  if (action === 'today' || action === 'resume' || action === 'recall') {
+    ctx.reviewCap = S.reviewCap;
+    ctx.dueList = due.length ? due.map((d, i) => `${i < S.reviewCap ? '✔ 本次' : '… 顺延'} ${d.date}（${d.which}）[[${d.link}]]`).join('\n') : '（没有到期的复习）';
+    ctx.dueToday = due.slice(0, S.reviewCap);
+  }
+  if (action === 'recall' && !due.length) { new Notice('ℹ️ 今天没有要复习的', 6000); return selection; }
+  if (action === 'resume') {
+    const st = await tp.system.suggester(['💪 时间充足（45 分钟以上）', '⏱ 只有 15 分钟左右', '😴 有点累，轻松一点'],
+      ['时间充足，45 分钟以上', '只有 15 分钟左右', '有点累，只想做轻松的'], false, '今天的状态');
+    if (!st) return selection;
+    ctx.state = st;
+    await updateCalibration(app, projectDir).catch(() => {});
+  }
 
   if (action === 'today') {
     await updateCalibration(app, projectDir).catch(() => {});
@@ -1119,7 +1212,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     if (f) await app.workspace.getLeaf(true).openFile(f);
   };
   const waitNotice = new Notice(`⏳ ${S.ai} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
-  const readOnly = action === 'today' || action === 'map';
+  const readOnly = action === 'today' || action === 'map' || action === 'resume';
   let out;
   try {
     if (!readOnly) snapshot(app);
@@ -1139,7 +1232,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     return;
   }
 
-  if (action === 'today') {
+  if (action === 'today' || action === 'resume') {
     const f = await writeFile(app, rel('今日.md'), body + '\n');
     await app.workspace.getLeaf(true).openFile(f);
     new Notice('☀️ 今日计划已排好', 5000);
