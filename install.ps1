@@ -34,6 +34,8 @@ function Copy-Folder([string]$From, [string]$To) {
 }
 
 $Src = Join-Path $Root 'vault'
+# v3.4 起学习助手由 study.js 每次重新加载 lib_study.js：已经有 lib_study.js 的库，升级后不用重启 Obsidian
+$HotReload = Test-Path -LiteralPath (Join-Path $Vault 'Scripts\lib_study.js')
 foreach ($d in 'Scripts', 'Templates', '学习工作流指令') {
   Copy-Folder (Join-Path $Src $d) (Join-Path $Vault $d)
   Write-Host "  ✓ $d"
@@ -58,5 +60,9 @@ if ($Trial) {
 
 Write-Host ''
 Write-Host "完成！已安装 v$Version。" -ForegroundColor Green
-Write-Host '下一步：重启 Obsidian（或在 Templater 设置里点一下 User scripts 的刷新按钮），'
-Write-Host '然后打开已有项目里的笔记按 Ctrl+Shift+S，如果菜单第一项是「🔧 升级本项目」就点一下。'
+if ($HotReload) {
+  Write-Host '已经生效，不用重启 Obsidian。下次按 Ctrl+Shift+S 时，旧项目会自动升级。'
+} else {
+  Write-Host '下一步：重启 Obsidian 一次（以后升级就不用重启了）。'
+  Write-Host '之后按 Ctrl+Shift+S，旧项目会自动升级，然后选「▶ 继续学习」即可。'
+}
