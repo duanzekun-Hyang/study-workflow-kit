@@ -88,9 +88,25 @@ function answerTemplate(question) {
   if (nums.length) { if (parts.length) parts.push(''); for (const n of nums) parts.push(`${n}. `); }
   return parts.join('\n');
 }
+// 最后一道题下面没有「**我的回答：**」（AI 出新题时漏写了）→ 补在题目提示框后面。
+// 少了它，提交时会找到上一题的「我的回答」，把这一题的回答当成上一题去批改，作答模板也放不上。
+function ensureAnswerMark(text) {
+  const t = String(text).trimEnd();
+  const heads = [...t.matchAll(/^## 第\s*\d+\s*题.*$/gm)];
+  if (!heads.length) return t;
+  const h = heads[heads.length - 1];
+  const tail = t.slice(h.index);
+  if (/\*\*我的回答[^*\n]*\*\*/.test(tail)) return t;
+  const lines = tail.split('\n');
+  let i = 1;
+  while (i < lines.length && (!lines[i].trim() || /^>/.test(lines[i]))) i++;
+  const q = lines.slice(0, i).filter((l) => !/^>\s*请在回答(后|完)?.{0,6}标注?把握/.test(l)).join('\n').trimEnd().replace(/(\n>[ \t]*)+$/, '').trimEnd();
+  const rest = lines.slice(i).join('\n');
+  return t.slice(0, h.index) + q + '\n\n**我的回答：**' + (rest.trim() ? '\n' + rest : '');
+}
 // 文本以空的「**我的回答：**」结尾时，按最后一道题补上回答模板
 function withTemplate(text) {
-  const t = String(text).trimEnd();
+  const t = ensureAnswerMark(text);
   if (!/\*\*我的回答：\*\*$/.test(t)) return t;
   const heads = [...t.matchAll(/^## 第\s*\d+\s*题/gm)];
   const tpl = answerTemplate(heads.length ? t.slice(heads[heads.length - 1].index) : t);
@@ -102,7 +118,8 @@ function stripTemplate(text) {
 }
 // 最后一个「我的回答」下面写了内容、还没提交（后面没有把握、批改中提示、反馈框或总结）
 function hasPendingAnswer(content) {
-  const marks = [...String(content).matchAll(ANSWER_RE)];
+  content = ensureAnswerMark(content);
+  const marks = [...content.matchAll(ANSWER_RE)];
   const last = marks[marks.length - 1];
   if (!last) return false;
   const after = content.slice(last.index + last[0].length);
@@ -1559,6 +1576,7 @@ ${ctx.answerKind === 'stuck' && ctx.stuckParts && ctx.stuckParts.length ? `第 $
 ${ctx.hasNext ? '下一题脚本已经展示给我了，测验还没结束：你只输出这道题的反馈，不要出新题，不要写「测验总结」，不要修改任何文件，也不要输出 STATUS 行。' : `题库里已经没有预先出好的题了：
 - 如果这次测验已答题数还不够（读后测验约 ${S.quizQuestions} 题；复习按文件开头的计划），在反馈后空一行，再出一道新题，格式：
 ${QUESTION_FORMAT}
+  （新题最后一行必须是单独的「**我的回答：**」，后面什么都不写；不要让我标把握，脚本会问。）
 - 否则在反馈后按下面的「结束时」处理。`}`}
 ${ctx.hasNext || ctx.kind === '费曼' ? '' : `
 结束时（只输出，不要修改任何文件；得分、复习日期、进度表、章节笔记、卡片文件都由脚本根据每题的判定自动写入，你不要写得分和日期）：
@@ -1961,7 +1979,12 @@ async function study(tp) {
 
 // ---------- 提交回答：下一题立刻出现，批改在后台补上 ----------
 async function prepareSubmit(tp, app, Notice, file) {
-  const content = await app.vault.read(file);
+  let content = await app.vault.read(file);
+  const fixed = ensureAnswerMark(content);
+  if (fixed !== content.trimEnd()) {      // 最后一题缺「我的回答」：先补上，再按这一题提交
+    await app.vault.process(file, (c) => ensureAnswerMark(c) + '\n');
+    content = await app.vault.read(file);
+  }
   const marks = [...content.matchAll(ANSWER_RE)];
   const last = marks[marks.length - 1];
   if (!last) { new Notice('这个测验文件里找不到「我的回答」'); return null; }
