@@ -212,7 +212,7 @@ const hasLine = (t, marker) => new RegExp(`^\\s*${marker}\\s*$`, 'm').test(Strin
 // 所以以后想改用插件，已有的卡片和复习记录都能接着用。
 const tagName = (name) => String(name).replace(/[^\p{L}\p{N}_\-]/gu, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || '卡片';
 const DRAFT_TIP = (deck) => `> [!tip] 怎么审\n> AI 在每次测验结束后，把答错和高把握错误的知识点写成卡片草稿追加在这里。\n> 按 Ctrl+Shift+S →「▶ 继续学习」或「⋯ 更多 → 🃏 审卡片」，弹窗里一张一张改成自己的话，点「收下」就自动存进 [[${deck}]]，不用手动剪切。`;
-const DECK_TIP = (draft) => `> [!tip] 正式复习卡片\n> 按 Ctrl+Shift+S →「▶ 继续学习」或「⋯ 更多 → 🃏 刷卡片」复习。新卡片从 [[${draft}]] 审过后自动加到下面。\n> 一行一张：\`问题::答案\`。行尾的 \`<!--SR:...-->\` 是复习记录（下次日期、间隔、难度），不要删。`;
+const DECK_TIP = (draft) => `> [!tip] 正式复习卡片\n> 按 Ctrl+Shift+S →「▶ 继续学习」或「⋯ 更多 → 🃏 刷卡片」复习。新卡片从 [[${draft}]] 审过后自动加到下面。\n> 一行一张：问题和答案之间用两个英文冒号隔开。行尾的 \`<!--SR:...-->\` 是复习记录（下次日期、间隔、难度），不要删。`;
 const cardPaths = (projectDir, name) => {
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
   return { dir: rel('卡片'), deck: rel(`卡片/${safeName(name)}.md`), draft: rel('卡片/待审.md') };
