@@ -67,12 +67,20 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.4';
+const VERSION = 'v3.5';
 const PREP_FILE = '准备.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
 const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
 const STUCK_RE = /^(卡住了|卡住|不会|没思路|看答案)/;
 const END_RE = /^结束[。.!！]?$/;
+// 最后一个「我的回答」下面写了内容、还没提交（后面没有把握、批改中提示、反馈框或总结）
+function hasPendingAnswer(content) {
+  const marks = [...String(content).matchAll(ANSWER_RE)];
+  const last = marks[marks.length - 1];
+  if (!last) return false;
+  const after = content.slice(last.index + last[0].length);
+  return !!after.trim() && !/^把握：[1-5]\/5\s*$/m.test(after) && !/⏳/.test(after) && !/^>\s*\[!/m.test(after) && !/^## /m.test(after);
+}
 
 // ---------- 工具函数 ----------
 function findProjectDir(app, startDir) {
@@ -199,19 +207,286 @@ function watchClipboard(test, onFound, minutes = 20) {
 // 结果标记必须单独成行（复制的命令里也有标记文字，但前面有 echo，不会误判）
 const hasLine = (t, marker) => new RegExp(`^\\s*${marker}\\s*$`, 'm').test(String(t).replace(/\r/g, ''));
 
-// ---------- 卡片和把握校准 ----------
+// ---------- 卡片：审卡片、刷卡片（套件自带，不需要 Spaced Repetition 插件） ----------
+// 卡片格式和 Spaced Repetition 插件一样：一行一张 `问题::答案`，复习记录写在行尾 `<!--SR:!下次日期,间隔天数,难度系数-->`。
+// 所以以后想改用插件，已有的卡片和复习记录都能接着用。
 const tagName = (name) => String(name).replace(/[^\p{L}\p{N}_\-]/gu, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || '卡片';
-async function ensureCardFiles(app, projectDir, name) {
+const DRAFT_TIP = (deck) => `> [!tip] 怎么审\n> AI 在每次测验结束后，把答错和高把握错误的知识点写成卡片草稿追加在这里。\n> 按 Ctrl+Shift+S →「▶ 继续学习」或「⋯ 更多 → 🃏 审卡片」，弹窗里一张一张改成自己的话，点「收下」就自动存进 [[${deck}]]，不用手动剪切。`;
+const DECK_TIP = (draft) => `> [!tip] 正式复习卡片\n> 按 Ctrl+Shift+S →「▶ 继续学习」或「⋯ 更多 → 🃏 刷卡片」复习。新卡片从 [[${draft}]] 审过后自动加到下面。\n> 一行一张：问题和答案之间用两个英文冒号隔开。行尾的 \`<!--SR:...-->\` 是复习记录（下次日期、间隔、难度），不要删。`;
+const cardPaths = (projectDir, name) => {
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
-  if (!app.vault.getAbstractFileByPath(rel('卡片'))) await app.vault.createFolder(rel('卡片'));
-  const deck = rel(`卡片/${safeName(name)}.md`);
-  if (!app.vault.getAbstractFileByPath(deck)) await app.vault.create(deck,
-    `#flashcards/${tagName(name)}\n\n> [!tip] 正式复习卡片（Spaced Repetition 插件排期）\n> 从 [[${rel('卡片/待审')}]] 把改好的卡片**剪切**到下面。一行一张：\`问题::答案\`。卡片后面自动出现的 \`<!--SR:...-->\` 是复习记录，不要删。\n\n`);
-  const draft = rel('卡片/待审.md');
-  if (!app.vault.getAbstractFileByPath(draft)) await app.vault.create(draft,
-    `# 待审卡片\n\n> [!tip] 怎么审\n> AI 在每次测验结束后，把答错和高把握错误的知识点写成卡片草稿追加在这里。\n> 你来：改成自己的话 → 删掉不需要的 → 把认可的**剪切**到 [[${deck.replace(/\.md$/, '')}]]。这个文件没有复习标签，放在这里的卡片不会被排期。\n\n`);
+  return { dir: rel('卡片'), deck: rel(`卡片/${safeName(name)}.md`), draft: rel('卡片/待审.md') };
+};
+async function ensureCardFiles(app, projectDir, name) {
+  const P = cardPaths(projectDir, name);
+  if (!app.vault.getAbstractFileByPath(P.dir)) await app.vault.createFolder(P.dir);
+  if (!app.vault.getAbstractFileByPath(P.deck)) await app.vault.create(P.deck, `#flashcards/${tagName(name)}\n\n${DECK_TIP(P.draft.replace(/\.md$/, ''))}\n\n`);
+  if (!app.vault.getAbstractFileByPath(P.draft)) await app.vault.create(P.draft, `# 待审卡片\n\n${DRAFT_TIP(P.deck.replace(/\.md$/, ''))}\n\n`);
+  // 旧版的说明写的是「手动剪切 / 装插件」，换成新说法（只换说明框，卡片不动）
+  const swapTip = async (p, tip) => {
+    const f = app.vault.getAbstractFileByPath(p);
+    if (f) await app.vault.process(f, (c) => c.replace(/> \[!tip\][^\n]*\n(?:>[^\n]*\n?)*/, (old) => (/剪切|Spaced Repetition 插件排期/.test(old) ? tip + '\n' : old)));
+  };
+  await swapTip(P.deck, DECK_TIP(P.draft.replace(/\.md$/, '')));
+  await swapTip(P.draft, DRAFT_TIP(P.deck.replace(/\.md$/, '')));
 }
 
+// 一行是不是卡片：有 `::`，且不是标题、引用、列表外的说明
+const SR_RE = /\s*<!--SR:!(\d{4}-\d{2}-\d{2}),(\d+),(\d+)-->\s*$/;
+function parseCardLine(line) {
+  const raw = String(line).replace(/\r$/, '');
+  if (!raw.includes('::') || /^\s*(#|>|```|%%)/.test(raw)) return null;
+  const sr = raw.match(SR_RE);
+  const body = sr ? raw.slice(0, sr.index) : raw;
+  const i = body.indexOf('::');
+  const q = body.slice(0, i).trim(), a = body.slice(i + 2).trim();
+  if (!q || !a) return null;
+  return { q, a, due: sr ? sr[1] : null, ivl: sr ? Number(sr[2]) : 0, ease: sr ? Number(sr[3]) : 250, raw };
+}
+// 卡片里不能换行：弹窗里的换行存成 <br>
+const oneLine = (s) => String(s || '').replace(/\r/g, '').trim().split('\n').map((x) => x.trim()).filter(Boolean).join('<br>');
+const cardText = (q, a) => `${oneLine(q)}::${oneLine(a)}`;
+
+async function readDrafts(app, P) {
+  const text = await app.vault.adapter.read(P.draft).catch(() => '');
+  const out = []; let source = '';
+  text.replace(/\r/g, '').split('\n').forEach((l) => {
+    const h = l.match(/^###\s+(.*)$/);
+    if (h) { source = h[1].trim(); return; }
+    const c = parseCardLine(l);
+    if (c) out.push({ ...c, source });
+  });
+  return out;
+}
+async function readDeckCards(app, P) {
+  const files = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(P.dir + '/') && f.path !== P.draft);
+  const out = [];
+  for (const f of files) {
+    const t = await app.vault.cachedRead(f);
+    t.split('\n').forEach((l) => { const c = parseCardLine(l); if (c) out.push({ ...c, file: f }); });
+  }
+  return out;
+}
+async function cardCounts(app, projectDir, name, today) {
+  const P = cardPaths(projectDir, name);
+  const drafts = (await readDrafts(app, P)).length;
+  const cards = await readDeckCards(app, P);
+  return { drafts, total: cards.length, due: cards.filter((c) => !c.due || c.due <= today).length };
+}
+
+// 把 old 那一行换成 next（next 为 null 就删掉）；按整行文字找，找不到就不动
+async function replaceCardLine(app, file, oldRaw, next) {
+  let hit = false;
+  await app.vault.process(file, (c) => {
+    const lines = c.split('\n');
+    const i = lines.findIndex((l) => l.replace(/\r$/, '') === oldRaw);
+    if (i === -1) return c;
+    hit = true;
+    if (next === null) lines.splice(i, 1); else lines[i] = next;
+    return lines.join('\n');
+  });
+  return hit;
+}
+// 删掉下面已经没有卡片的「### 日期 来自 …」标题
+async function tidyDrafts(app, P) {
+  const f = app.vault.getAbstractFileByPath(P.draft);
+  if (!f) return;
+  await app.vault.process(f, (c) => {
+    const lines = c.replace(/\r/g, '').split('\n');
+    const keep = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (/^###\s/.test(lines[i])) {
+        let j = i + 1, has = false;
+        while (j < lines.length && !/^#{1,3}\s/.test(lines[j])) { if (parseCardLine(lines[j]) || lines[j].trim()) has = true; j++; }
+        if (!has) { i = j - 1; continue; }
+      }
+      keep.push(lines[i]);
+    }
+    return keep.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n\n';
+  });
+}
+
+// 间隔重复（和 Spaced Repetition 插件同一套规则的简化版）：
+//   忘了 → 明天再来，难度系数 -20；记得 → 间隔 × 系数；很轻松 → 间隔 × 系数 × 1.3，系数 +20
+function schedule(card, grade, today) {
+  let { ivl, ease } = card;
+  const isNew = !card.due;
+  if (grade === 'again') { ease = Math.max(130, ease - 20); ivl = 1; }
+  else if (grade === 'good') ivl = isNew ? 3 : Math.max(ivl + 1, Math.round(ivl * ease / 100));
+  else { ease += 20; ivl = isNew ? 4 : Math.max(ivl + 2, Math.round(ivl * ease / 100 * 1.3)); }
+  const d = new Date(Date.parse(today) + ivl * 86400000).toISOString().slice(0, 10);
+  return { ivl, ease, due: d };
+}
+
+// 弹窗的公共部分：Obsidian 自带的 Modal，关闭时返回结果
+function cardModal(tp, title, build) {
+  const { Modal } = tp.obsidian;
+  const app = tp.app || window.app;
+  return new Promise((resolve) => {
+    const m = new Modal(app);
+    let result = null;
+    m.titleEl.setText(title);
+    m.modalEl.style.width = 'min(640px, 92vw)';
+    m.onOpen = () => build(m, (r) => { result = r; m.close(); });
+    m.onClose = () => { m.contentEl.empty(); if (m.__comp) m.__comp.unload(); resolve(result); };
+    m.open();
+  });
+}
+function renderMd(tp, m, el, md, sourcePath) {
+  const O = tp.obsidian; const app = tp.app || window.app;
+  if (!m.__comp) { m.__comp = new O.Component(); m.__comp.load(); }
+  const text = String(md).replace(/<br>/g, '\n\n');
+  try {
+    if (O.MarkdownRenderer.render) O.MarkdownRenderer.render(app, text, el, sourcePath || '', m.__comp);
+    else O.MarkdownRenderer.renderMarkdown(text, el, sourcePath || '', m.__comp);
+  } catch (_) { el.setText(text); }
+}
+const btn = (parent, text, cls, onClick) => {
+  const b = parent.createEl('button', { text });
+  if (cls) b.addClass(cls);
+  b.style.marginRight = '8px'; b.style.marginTop = '6px';
+  b.onclick = onClick;
+  return b;
+};
+const box = (parent, label) => {
+  parent.createEl('div', { text: label }).style.cssText = 'font-size:var(--font-ui-small);color:var(--text-muted);margin-top:12px;margin-bottom:4px';
+  const d = parent.createEl('div');
+  d.style.cssText = 'padding:8px 12px;border:1px solid var(--background-modifier-border);border-radius:6px;background:var(--background-secondary)';
+  return d;
+};
+const area = (parent, label, value, rows) => {
+  parent.createEl('div', { text: label }).style.cssText = 'font-size:var(--font-ui-small);color:var(--text-muted);margin-top:12px;margin-bottom:4px';
+  const t = parent.createEl('textarea');
+  t.value = String(value || '').replace(/<br>/g, '\n');
+  t.rows = rows || 2;
+  t.style.cssText = 'width:100%;resize:vertical;font-size:var(--font-text-size)';
+  return t;
+};
+
+// 审卡片：一张一张看 AI 写的草稿，改成自己的话后收下 / 不要 / 跳过
+async function auditCards(tp, app, Notice, projectDir, name) {
+  await ensureCardFiles(app, projectDir, name);
+  const P = cardPaths(projectDir, name);
+  const drafts = await readDrafts(app, P);
+  if (!drafts.length) { new Notice('ℹ️ 没有待审的卡片草稿。测验结束后，AI 会把错题的知识点写成草稿放进来', 8000); return; }
+  const deckFile = app.vault.getAbstractFileByPath(P.deck);
+  const draftFile = app.vault.getAbstractFileByPath(P.draft);
+  const n = { keep: 0, drop: 0, skip: 0 };
+  for (let i = 0; i < drafts.length; i++) {
+    const d = drafts[i];
+    const r = await cardModal(tp, `🃏 审卡片 ${i + 1}/${drafts.length}`, (m, done) => {
+      const el = m.contentEl;
+      const tip = el.createEl('div');
+      tip.style.cssText = 'color:var(--text-muted);font-size:var(--font-ui-small)';
+      tip.setText('AI 根据错题写的草稿。改成你自己的话再收下：问题只问一个点，答案一句话说完。');
+      if (d.source) { const s = el.createEl('div'); s.style.cssText = 'margin-top:6px;font-size:var(--font-ui-small)'; renderMd(tp, m, s, `来源：${d.source.replace(/^.*?来自\s*/, '')}`, P.draft); }
+      const q = area(el, '问题（正面）', d.q, 2);
+      const a = area(el, '答案（背面）', d.a, 3);
+      const row = el.createEl('div'); row.style.marginTop = '12px';
+      const keep = btn(row, '✅ 收下（Ctrl+Enter）', 'mod-cta', () => {
+        if (!q.value.trim() || !a.value.trim()) { new Notice('问题和答案都不能空'); return; }
+        if (q.value.includes('::')) { new Notice('问题里不能有 ::'); return; }
+        done({ act: 'keep', q: q.value, a: a.value });
+      });
+      btn(row, '🗑 不要', 'mod-warning', () => done({ act: 'drop' }));
+      btn(row, '⏭ 先跳过', '', () => done({ act: 'skip' }));
+      btn(row, '⏹ 结束', '', () => done(null));
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); keep.click(); } });
+      setTimeout(() => q.focus(), 50);
+    });
+    if (!r) break;
+    n[r.act]++;
+    if (r.act === 'skip') continue;
+    if (r.act === 'keep') await app.vault.process(deckFile, (c) => c.replace(/\s*$/, '\n') + cardText(r.q, r.a) + '\n');
+    await replaceCardLine(app, draftFile, d.raw, null);
+  }
+  await tidyDrafts(app, P);
+  const left = (await readDrafts(app, P)).length;
+  new Notice(`🃏 收下 ${n.keep} 张，不要 ${n.drop} 张${left ? `，还剩 ${left} 张下次再审` : ''}。` + (n.keep ? '收下的卡片现在就能在「🃏 刷卡片」里复习' : ''), 10000);
+}
+
+// 刷卡片：先自己回忆，再看答案，自己评分；忘了的这一轮最后再考一次
+async function reviewCards(tp, app, Notice, projectDir, name, today) {
+  await ensureCardFiles(app, projectDir, name);
+  const P = cardPaths(projectDir, name);
+  const all = await readDeckCards(app, P);
+  if (!all.length) { new Notice(`ℹ️ 还没有正式卡片。先「🃏 审卡片」收下几张（${(await readDrafts(app, P)).length} 张待审）`, 8000); return; }
+  const queue = all.filter((c) => !c.due || c.due <= today).sort((a, b) => (a.due || '0000') < (b.due || '0000') ? -1 : 1);
+  if (!queue.length) {
+    const next = all.map((c) => c.due).filter(Boolean).sort()[0];
+    new Notice(`🎉 今天没有到期的卡片${next ? `，下一张在 ${next}` : ''}`, 8000); return;
+  }
+  const total = queue.length; const stat = { again: 0, good: 0, easy: 0 }; const retry = new Set();
+  let k = 0;
+  while (queue.length) {
+    const c = queue.shift(); k++;
+    const again = retry.has(c);
+    const r = await cardModal(tp, `🃏 刷卡片 ${Math.min(k, total)}/${total}${again ? '（再考一次）' : ''}`, (m, done) => {
+      const el = m.contentEl;
+      renderMd(tp, m, box(el, '问题'), c.q, c.file.path);
+      const mine = area(el, '先自己回忆，可以写在这里（不写也行）', '', 2);
+      const ansWrap = el.createEl('div');
+      const row = el.createEl('div'); row.style.marginTop = '12px';
+      let shown = false;
+      const rate = (g) => done({ grade: g });
+      const show = () => {
+        if (shown) return; shown = true;
+        renderMd(tp, m, box(ansWrap, '答案'), c.a, c.file.path);
+        row.empty();
+        const hint = row.createEl('div', { text: '对照答案，你刚才想起来了吗？（键盘 1 / 2 / 3）' });
+        hint.style.cssText = 'color:var(--text-muted);font-size:var(--font-ui-small)';
+        btn(row, '1 😵 忘了 / 想错了', 'mod-warning', () => rate('again'));
+        btn(row, '2 🙂 想起来了', 'mod-cta', () => rate('good'));
+        btn(row, '3 😎 很轻松', '', () => rate('easy'));
+        const more = el.createEl('div'); more.style.marginTop = '10px';
+        btn(more, '✏️ 这张卡写得不好，改一下', '', () => done({ edit: true }));
+        btn(more, '⏹ 结束', '', () => done(null));
+      };
+      btn(row, '👀 显示答案（Ctrl+Enter）', 'mod-cta', show);
+      btn(row, '⏹ 结束', '', () => done(null));
+      m.scope.register([], '1', (e) => { if (shown && e.target.tagName !== 'TEXTAREA') { rate('again'); return false; } });
+      m.scope.register([], '2', (e) => { if (shown && e.target.tagName !== 'TEXTAREA') { rate('good'); return false; } });
+      m.scope.register([], '3', (e) => { if (shown && e.target.tagName !== 'TEXTAREA') { rate('easy'); return false; } });
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); show(); mine.blur(); } });
+      setTimeout(() => mine.focus(), 50);
+    });
+    if (!r) break;
+    if (r.edit) {
+      const e = await cardModal(tp, '✏️ 改这张卡', (m, done) => {
+        const q = area(m.contentEl, '问题（正面）', c.q, 2);
+        const a = area(m.contentEl, '答案（背面）', c.a, 3);
+        const row = m.contentEl.createEl('div'); row.style.marginTop = '12px';
+        btn(row, '💾 保存', 'mod-cta', () => { if (q.value.trim() && a.value.trim() && !q.value.includes('::')) done({ q: q.value, a: a.value }); else new Notice('问题和答案都不能空，问题里不能有 ::'); });
+        btn(row, '🗑 删掉这张卡', 'mod-warning', () => done({ del: true }));
+        btn(row, '取消', '', () => done(null));
+      });
+      if (e && e.del) { await replaceCardLine(app, c.file, c.raw, null); continue; }
+      if (e) {
+        const keepSr = c.due ? ` <!--SR:!${c.due},${c.ivl},${c.ease}-->` : '';
+        const raw = cardText(e.q, e.a) + keepSr;
+        await replaceCardLine(app, c.file, c.raw, raw);
+        Object.assign(c, parseCardLine(raw));
+      }
+      queue.unshift(c); k--; continue;   // 改完马上考这张
+    }
+    stat[r.grade]++;
+    if (again) { if (r.grade === 'again') queue.push(c); else retry.delete(c); continue; }   // 再考只为巩固，不再改排期
+    const s = schedule(c, r.grade, today);
+    const raw = `${cardText(c.q, c.a)} <!--SR:!${s.due},${s.ivl},${s.ease}-->`;
+    await replaceCardLine(app, c.file, c.raw, raw);
+    Object.assign(c, s, { raw });
+    if (r.grade === 'again') { retry.add(c); queue.push(c); }
+  }
+  const done = stat.again + stat.good + stat.easy;
+  if (done) {
+    const ctx = { projectDir };
+    await appendLearningLog(app, projectDir, `${today} · 刷卡片 ${done} 次：忘了 ${stat.again}、想起来 ${stat.good}、很轻松 ${stat.easy}`).catch((e) => logIssue(app, ctx, '刷卡片写学习日志', e, '卡片排期已保存'));
+  }
+  const left = (await cardCounts(app, projectDir, name, today)).due;
+  new Notice(`🃏 刷完 ${done} 次（忘了 ${stat.again}、想起来 ${stat.good}、很轻松 ${stat.easy}）${left ? `，还有 ${left} 张到期，下次接着刷` : '，今天的卡片刷完了 🎉'}`, 10000);
+}
+
+// ---------- 把握校准 ----------
 const CAL_START = '<!-- 把握校准：脚本自动生成，不要手动修改 -->';
 const CAL_END = '<!-- 把握校准结束 -->';
 const EXPECT = { 5: 0.95, 4: 0.8, 3: 0.6, 2: 0.4, 1: 0.2 };
@@ -250,13 +525,6 @@ async function updateCalibration(app, projectDir) {
     const k = c.indexOf('\n## 学习日志');
     return k === -1 ? c.trimEnd() + '\n\n' + section + '\n' : c.slice(0, k) + '\n' + section + '\n' + c.slice(k);
   });
-}
-
-function runCardsReview(app, Notice) {
-  const ids = Object.keys((app.commands && app.commands.commands) || {}).filter((id) => id.includes('spaced-repetition') && /review/i.test(id) && /flashcard/i.test(id));
-  const id = ids.find((x) => !/note/i.test(x)) || ids[0];
-  if (!id) { new Notice('没找到 Spaced Repetition 插件。请在 设置 → 第三方插件 里安装并启用它', 8000); return; }
-  app.commands.executeCommandById(id);
 }
 
 // ---------- 学习准备与前置检查 ----------
@@ -735,8 +1003,8 @@ ${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成�
 | \`测验/\` | 每次读后测验或复习一篇，我在里面一题一题作答 | 题目和反馈由学习助手脚本追加 |
 | \`测验/.题库/\` | 预先出好、还没展示给我的题 | 只供脚本使用，**任何输出里都不要泄露其中的题目** |
 | \`问答/\` | 我划线提问的记录（脚本自动生成） | 你只能把 \`reviewed: false\` 改成 \`true\` |
-| \`卡片/待审.md\` | 你根据错题写的卡片草稿（\`问题::答案\`） | 你只能在文件末尾追加，我修改后移到正式卡片文件 |
-| \`卡片/<项目名>.md\` | 正式复习卡片，Spaced Repetition 插件排期 | 只有我能改；你**绝对不要修改**，尤其是卡片后面的 \`<!--SR:...-->\` 复习记录 |
+| \`卡片/待审.md\` | 你根据错题写的卡片草稿（\`问题::答案\`） | 你只能在文件末尾追加；我在学习助手的「审卡片」弹窗里修改、收下，脚本会把收下的移到正式卡片文件 |
+| \`卡片/<项目名>.md\` | 正式复习卡片，学习助手的「刷卡片」排期（格式兼容 Spaced Repetition 插件） | 只有我能改；你**绝对不要修改**，尤其是卡片后面的 \`<!--SR:...-->\` 复习记录 |
 | \`进度.md\` | ${skill ? '课程' : '章节'}进度、复习计划、薄弱点、学习日志 | 你维护；其中「把握校准」一节由脚本自动统计，不要修改 |
 | \`今日.md\` | 今天的学习计划 | 学习助手生成 |
 | \`知识地图.canvas\` | 知识结构和掌握程度（Obsidian Canvas） | 学习助手生成 |
@@ -875,10 +1143,11 @@ const ACTIONS = {
   today: (ctx) => header('今日学习', ctx) + `我今天的状态：${ctx.state}
 步骤：
 ${ctx.prepStatus || ''}
-1. 查看：准备.md（准备清单里还没勾的项）、进度.md（到期复习、各${ctx.unit}状态、薄弱点、学习日志）、测验/ 里 status: 进行中 的测验、章节/ 里还没完成的笔记（读前问题写了但总结没写、${ctx.skill ? '实操没验收、' : ''}总结写了但没测验）、问答/ 里 reviewed: false 的数量、卡片/待审.md 里还没处理的卡片草稿数量。
+1. 查看：准备.md（准备清单里还没勾的项）、进度.md（到期复习、各${ctx.unit}状态、薄弱点、学习日志）、测验/ 里 status: 进行中 的测验、章节/ 里还没完成的笔记（读前问题写了但总结没写、${ctx.skill ? '实操没验收、' : ''}总结写了但没测验）、问答/ 里 reviewed: false 的数量。
+卡片（脚本算好的）：${ctx.cardLine}
 到期复习（脚本算好的，最早到期的在前；每次「今日复习」最多 ${ctx.reviewCap} 项，其余顺延到下一次，不会丢）：
 ${ctx.dueList}
-2. 按我今天的状态排一个现实的计划，顺序：⓪ 如果上面的前置检查有 🛑 项，第一项就是完成它们（写清楚去 [[准备.md 的完整路径]] 做什么、怎么确认），而且不要安排「开始新的${ctx.unit}」 ① 没做完的测验 ② 刷到期卡片（只要正式卡片文件里有卡片就加这一项，菜单「Ctrl+Shift+S → 🃏 刷到期卡片」，约 5 分钟）③ 到期（含过期）的复习：写成「Ctrl+Shift+S → 🔁 今日复习（本次 X 项）」一项，X = 上面标「✔ 本次」的数量；顺延的项数在概况里写一句「还有 N 项顺延，明天接着做」，不要让我今天全部补完 ④ 有待审卡片时加「审卡片」（打开 [[卡片/待审.md 的完整路径]]，改好后剪切到正式卡片文件） ⑤ 正在学的${ctx.unit}的下一步 ⑥ 时间够才开始新的${ctx.unit}。很累时只安排复习和最轻的一步；只有 15 分钟时最多 2 项。
+2. 按我今天的状态排一个现实的计划，顺序：⓪ 如果上面的前置检查有 🛑 项，第一项就是完成它们（写清楚去 [[准备.md 的完整路径]] 做什么、怎么确认），而且不要安排「开始新的${ctx.unit}」 ① 没做完的测验 ② 有待审卡片时加「审卡片」（菜单「Ctrl+Shift+S → ▶ 继续学习」或「⋯ 更多 → 🃏 审卡片」，每张约 1 分钟）③ 有到期卡片时加「刷卡片」（菜单「Ctrl+Shift+S → ⋯ 更多 → 🃏 刷卡片」，每张约半分钟）④ 到期（含过期）的复习：写成「Ctrl+Shift+S → 🔁 今日复习（本次 X 项）」一项，X = 上面标「✔ 本次」的数量；顺延的项数在概况里写一句「还有 N 项顺延，明天接着做」，不要让我今天全部补完 ⑤ 正在学的${ctx.unit}的下一步 ⑥ 时间够才开始新的${ctx.unit}。很累时只安排复习和最轻的一步；只有 15 分钟时最多 2 项。
 3. 不要修改任何文件。
 输出 今日.md 的全部内容（Markdown）：
 - 第一行：# 今日学习 ${ctx.today}
@@ -984,19 +1253,19 @@ ${ctx.answerKind === 'stuck' ? `我写的是「卡住了 / 不会 / 看答案」
 - 已经写了思路 → 给下一级提示（第一次给方向，第二次给关键步骤）；
 - 只有我明确写「看答案」时才给完整答案（这道题判为 ❌）。
 输出最后单独一行写：**我的回答（补充）：**` : ctx.answerKind === 'end' ? '我写了「结束」，要提前结束测验：不再批改，直接按下面的「结束时」处理。' : `用 \`> [!success] ✅ 正确\`、\`> [!warning] ⚠️ 部分正确\` 或 \`> [!failure] ❌ 不正确\` 提示框给反馈：指出对的地方和问题，简短、具体、鼓励但不放水；把握 ≥4 却答错时，在反馈里点明「高把握错误」。
-${ctx.hasNext ? '下一题脚本已经展示给我了，你只输出这道题的反馈，不要出新题。' : `题库里已经没有预先出好的题了：
+${ctx.hasNext ? '下一题脚本已经展示给我了，测验还没结束：你只输出这道题的反馈，不要出新题，不要写「测验总结」，不要修改任何文件，也不要输出 STATUS 行。' : `题库里已经没有预先出好的题了：
 - 如果这次测验已答题数还不够（读后测验约 ${S.quizQuestions} 题；复习按文件开头的计划），在反馈后空一行，再出一道新题，格式：
 ${QUESTION_FORMAT}
 - 否则在反馈后按下面的「结束时」处理。`}`}
-
+${ctx.hasNext && ctx.kind !== '费曼' ? '' : `
 结束时：
-a. 输出「## 测验总结」：每题的判定和把握表格、得分（✅=1、⚠️=0.5、❌=0，写成 x/总题数）、高把握错误、暴露出的薄弱点、新增了几张待审卡片（提醒我去 卡片/待审.md 修改后移到正式卡片文件）；
+a. 输出「## 测验总结」：每题的判定和把握表格、得分（✅=1、⚠️=0.5、❌=0，写成 x/总题数）、高把握错误、暴露出的薄弱点、新增了几张待审卡片（提醒我按 Ctrl+Shift+S →「▶ 继续学习」审卡片，弹窗里改成自己的话、点「收下」）；
 b. 修改文件（只能改这些）：
    - 对应${ctx.unit}笔记的「测验记录」：读后测验把这次测验那一行的「进行中」改成得分；复习测验追加一行「- 日期 复习：[[测验文件完整路径]] 得分」；
    - 进度.md：读后测验 → 该${ctx.unit}状态「已测验」，学习日期 = 今天，复习 D+1 / D+3 / D+7 填具体日期，填得分；复习测验 → 只给这次复习文件开头「本次复习」列出的${ctx.unit}，在这次做的那个复习日期后加 ✅（没列出的不要动）；如果这次复习是过期才做的，把这个${ctx.unit}后面还没到的复习日期从今天起重新算（D+3 的那次 = 今天 + 2 天，D+7 的那次 = 今天 + 4 天），已经过去的日期也一样顺延，间隔不能因为拖延被压缩；三次都完成且没有待巩固薄弱点时改为「已掌握」，否则「复习中」；
    - 进度.md 的薄弱点：新增这次暴露的问题（来源链接到这个测验文件，高把握错误要标出），答好的改为「已巩固」；学习日志加一行；不要碰「把握校准」一节；
    - 卡片/待审.md：为这次 ❌、⚠️ 和高把握错误的每个**知识点**（不是照抄题目）在文件末尾追加一张卡片草稿，格式是单独一行 \`问题::答案\`（问题只问一个点、答案一句话说完，不能换行，不要加标签），在这批卡片前面加一行 \`### ${ctx.today} 来自 [[测验文件完整路径]]\`；全对就不追加。绝对不要修改 卡片/ 里的其他文件；
-c. 输出的最后一行单独写：STATUS: 已完成`}`,
+c. 输出的最后一行单独写：STATUS: 已完成`}`}`,
 
   sync: (ctx) => header('同步提问', ctx) + `步骤：
 1. 找出 问答/ 里所有 reviewed: false 的笔记。没有就只输出：NONE: 没有新的划线提问
@@ -1062,7 +1331,7 @@ function summaryWritten(text) {
   return !!(m && m[1].replace(/%%[\s\S]*?%%/g, '').trim());
 }
 function decideNext(info) {
-  const { prep, skill, rows, due, gapDays, resumeDays, todayHead, today, quizzes, hasRoadmap, books, current, nextNo } = info;
+  const { prep, skill, rows, due, gapDays, resumeDays, todayHead, today, quizzes, hasRoadmap, books, current, nextNo, cards } = info;
   const U = skill ? '课' : '章';
   const f = prep.fm || {};
   if (!prep.exists) return { kind: 'prepCreate', label: '建好 准备.md' };
@@ -1077,6 +1346,9 @@ function decideNext(info) {
   if (!skill && !rows.length) return books.length ? { kind: 'import', label: `导入书籍《${books[0]}》` } : { kind: 'addBook', label: '把书放进 资料/原书' };
   if (gapDays >= resumeDays && !String(todayHead || '').includes(`接上次的进度 ${today}`)) return { kind: 'resume', label: `接上次的进度（${gapDays} 天没学了）` };
   if (quizzes.length) return { kind: 'quiz', label: `接着做测验「${quizzes[0].basename}」`, file: quizzes[0] };
+  // 卡片：测验刚做完时趁热审草稿；到期卡片几分钟就能刷完。今天点过「结束」的就不再拦在前面
+  if (cards && cards.drafts && !cards.seen.audit) return { kind: 'cardAudit', label: `审 ${cards.drafts} 张新卡片（AI 根据错题写的草稿）` };
+  if (cards && cards.due && !cards.seen.review) return { kind: 'cards', label: `刷 ${cards.due} 张到期卡片（约 ${Math.max(1, Math.round(cards.due * 0.5))} 分钟）` };
   if (due.length) return { kind: 'recall', label: `复习到期的 ${Math.min(due.length, info.reviewCap)} 项${due.length > info.reviewCap ? `（另有 ${due.length - info.reviewCap} 项顺延）` : ''}` };
   if (current) {
     const nn = String(current.no).padStart(2, '0');
@@ -1116,6 +1388,7 @@ async function gatherInfo(app, ctx, filePath) {
     prep: ctx.prep, skill, rows, due: dueReviews(progress, today), gapDays: ctx.gapDays || 0, resumeDays: S.resumeDays, reviewCap: S.reviewCap,
     todayHead: (await app.vault.adapter.read(rel('今日.md')).catch(() => '')).split('\n')[0], today, quizzes, books,
     hasRoadmap: await app.vault.adapter.exists(rel('路线图.md')), current, nextNo: next ? next.no : (rows.length ? null : 1),
+    cards: { ...(await cardCounts(app, projectDir, ctx.name, today).catch(() => ({ drafts: 0, due: 0, total: 0 }))), seen: cardsSeen(projectDir, today) },
   };
 }
 
@@ -1133,6 +1406,14 @@ async function tickPrepItem(app, ctx, item, mark) {
     if (!m || m[4].trim() !== item.text) return l;
     return mark === 'done' ? `${m[1]}x${m[3]}${m[4]}` : `${m[1]} ${m[3]}${m[4]} · 可选`;
   }).join('\n'));
+}
+
+// 今天已经审过 / 刷过卡片（点了「结束」也算），「继续学习」就不再把它排在前面，免得卡住
+const cardsSeen = (projectDir, today) => ((window.__studyCardsSeen || {})[`${projectDir}|${today}`]) || {};
+function markCardsSeen(projectDir, today, which) {
+  window.__studyCardsSeen = window.__studyCardsSeen || {};
+  const k = `${projectDir}|${today}`;
+  window.__studyCardsSeen[k] = { ...(window.__studyCardsSeen[k] || {}), [which]: true };
 }
 
 // 按 decideNext 的结论做下一步；需要你做的事只说一件
@@ -1174,6 +1455,8 @@ async function continueLearning(tp, app, Notice, ctx, perform) {
       }
       case 'resume': return perform('resume', null, { fromContinue: true });
       case 'quiz': await app.workspace.getLeaf(true).openFile(d.file); new Notice('📝 接着答最后一题：写在「我的回答」下面，写完按 Ctrl+Shift+S →「✅ 提交回答」', 8000); return;
+      case 'cardAudit': return perform('cardAudit', null, { fromContinue: true });
+      case 'cards': return perform('cards', null, { fromContinue: true });
       case 'recall': return perform('recall', null, { fromContinue: true });
       case 'practice': {
         await app.workspace.getLeaf(true).openFile(d.file);
@@ -1265,7 +1548,9 @@ async function study(tp) {
       const more = [];
       if (isChapter && skill && S.checkMode !== 'none') { more.push([CHECK_LABEL[S.checkMode](S), 'check']); if (S.checkMode !== 'wsl') more.push(['📥 手动粘贴验收结果（自动写回没成功时用）', 'checkPaste']); }
       if (isChapter) more.push(['📝 总结写好了 → 检查并开始测验', 'review'], ['🎓 费曼讲解（可选：讲给新手听，AI 追问 3 次）', 'feynman']);
-      more.push(['▶️ 开始新一课 / 新一章（跳过「继续学习」的判断）', 'next'], ['🔁 今日复习', 'recall'], ['🃏 刷到期卡片', 'cards'],
+      const cc = await cardCounts(app, projectDir, name, today).catch(() => ({ drafts: 0, due: 0, total: 0 }));
+      more.push(['▶️ 开始新一课 / 新一章（跳过「继续学习」的判断）', 'next'], ['🔁 今日复习', 'recall'],
+        [`🃏 刷卡片（${cc.due} 张到期 / 共 ${cc.total} 张）`, 'cards'], [`🃏 审卡片（${cc.drafts} 张待审）`, 'cardAudit'],
         ['🧭 接上次的进度', 'resume'], ['🔄 同步划线提问（分析卡点、更新薄弱点）', 'sync'], ['🗺️ 更新知识地图（Canvas）', 'map'],
         ['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
       if (skill) more.push([await app.vault.adapter.exists(rel('路线图.md')) ? '🧭 重新生成路线图' : '🧭 生成路线图', 'roadmap']);
@@ -1280,7 +1565,8 @@ async function study(tp) {
     if (action === 'progress') { const p = app.vault.getAbstractFileByPath(rel('进度.md')); if (p) await app.workspace.getLeaf(true).openFile(p); else new Notice('找不到 进度.md'); return; }
     if (action === 'new') return newProject(tp, app, Notice);
     if (action === 'upgrade') return upgradeProject(app, Notice, projectDir, claudeMd, skill);
-    if (action === 'cards') return runCardsReview(app, Notice);
+    if (action === 'cards') { markCardsSeen(projectDir, today, 'review'); return reviewCards(tp, app, Notice, projectDir, name, today); }
+    if (action === 'cardAudit') { markCardsSeen(projectDir, today, 'audit'); return auditCards(tp, app, Notice, projectDir, name); }
     if (action === 'feynman') return startFeynman(tp, app, Notice, projectDir, file);
     if (action === 'prep') return prepMenu(tp, app, Notice, ctx);
     if (action === 'check' || action === 'checkPaste') {
@@ -1303,6 +1589,8 @@ async function study(tp) {
       ctx.reviewCap = S.reviewCap;
       ctx.dueList = due.length ? due.map((d, i) => `${i < S.reviewCap ? '✔ 本次' : '… 顺延'} ${d.date}（${d.which}）[[${d.link}]]`).join('\n') : '（没有到期的复习）';
       ctx.dueToday = due.slice(0, S.reviewCap);
+      const cc = await cardCounts(app, projectDir, name, today).catch(() => null);
+      ctx.cardLine = cc ? `待审草稿 ${cc.drafts} 张，到期卡片 ${cc.due} 张（共 ${cc.total} 张）` : '（读不到卡片文件，省略卡片相关的计划）';
     }
     if (action === 'recall' && !due.length) { new Notice('ℹ️ 今天没有要复习的', 6000); return; }
     if (action === 'today' || action === 'resume') {
@@ -1335,7 +1623,11 @@ async function study(tp) {
   // 菜单只放「学习本身」的几项，其余收进「⋯ 更多」
   const items = [];
   if (projectDir !== null) {
-    if (fmOf(active).type === '测验' && fmOf(active).status !== '已完成') items.push(['✅ 提交回答', 'submit']);
+    if (fmOf(active).type === '测验') {
+      let pending = fmOf(active).status !== '已完成';
+      if (!pending) { try { pending = hasPendingAnswer(await app.vault.read(active)); } catch (_) {} }
+      if (pending) items.push(['✅ 提交回答', 'submit']);
+    }
     let hint = '';
     try { hint = decideNext(await gatherInfo(app, { ...baseCtx, filePath: active ? active.path : '' }, active ? active.path : '')).label; } catch (_) {}
     items.push([`▶ 继续学习${hint ? `（下一步：${hint}）` : ''}`, 'continue']);
@@ -1379,6 +1671,8 @@ async function prepareSubmit(tp, app, Notice, file) {
 }
 
 async function runSubmit(app, Notice, ctx, file) {
+  if ((((app.metadataCache.getFileCache(file) || {}).frontmatter) || {}).status === '已完成')
+    await app.fileManager.processFrontMatter(file, (f) => { f.status = '进行中'; });
   const ph = ctx.kind === '费曼' ? '> [!abstract] ⏳ 学生正在想问题……' : `> [!abstract] ⏳ 第 ${ctx.qno} 题批改中……（可以先做下一题）`;
   const insert = (ctx.confidence ? `\n\n把握：${ctx.confidence}/5` : '') + `\n\n${ph}\n`;
   await appendToFile(app, file, insert);
@@ -1406,11 +1700,14 @@ async function runSubmit(app, Notice, ctx, file) {
   }
   const { ctl, body } = parseOutput(out);
   await replaceOrAppend(app, file, ph, body);
-  if (ctl.STATUS && ctl.STATUS.includes('完成')) {
+  if (ctl.STATUS && ctl.STATUS.includes('完成') && ctx.hasNext) {
+    new Notice(`✅ 第 ${ctx.qno} 题已批改（后面还有题，测验继续）`, 4000);
+    await logIssue(app, ctx, `批改第 ${ctx.qno} 题`, new Error('后面还有题，AI 却提前结束了测验；脚本已忽略这次结束'), '继续答下一题');
+  } else if (ctl.STATUS && ctl.STATUS.includes('完成')) {
     await app.fileManager.processFrontMatter(file, (f) => { f.status = '已完成'; });
     await app.vault.adapter.remove(bankPath(file.path)).catch(() => {});
     await updateCalibration(app, ctx.projectDir).catch(() => {});
-    new Notice(ctx.kind === '费曼' ? '🎓 讲解完成！看看「讲解总结」' : '🎉 测验完成！结果已记入进度表；错题卡片草稿在 卡片/待审.md', 8000);
+    new Notice(ctx.kind === '费曼' ? '🎓 讲解完成！看看「讲解总结」' : '🎉 测验完成！结果已记入进度表。有错题的话，按「▶ 继续学习」审新卡片', 8000);
     await log(app, ctx, '测验完成', `[[${file.path.replace(/\.md$/, '')}]]`);
   } else new Notice(`✅ 第 ${ctx.qno} 题已批改`, 4000);
 }
