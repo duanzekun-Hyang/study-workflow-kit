@@ -257,7 +257,7 @@ ${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成�
 | \`助手消息.md\` | 学习助手每次运行的回复记录 | 脚本写入 |
 ${skill ? `
 ## 自动验收脚本规范（实操/<序号>-check.sh）
-- bash 脚本，在我的练习环境（路线图.md「练习环境」写的那台 Linux：云服务器、虚拟机或 WSL）里运行。第一个参数是写结果的文件夹（学习助手会传一个已存在的临时文件夹，脚本不用自己创建）；脚本内容可能通过 stdin 或 \`bash <(...)\` 传入，所以脚本里的命令不要读 stdin。
+- bash 脚本，在我的练习环境（路线图.md「练习环境」写的那台 Linux：云服务器、虚拟机或 WSL）里运行。第一个参数是写结果的文件夹（学习助手会传一个已存在的临时文件夹，脚本不用自己创建）；脚本内容可能通过 stdin 传入，所以脚本里的命令不要读 stdin。
 - 学习助手负责把脚本送到练习环境、把结果写回 \`实操/<序号>-验收结果.md\`（方式由「学习设置.md」的「验收方式」决定）。讲义里不要写本机路径（如 \`/mnt/e/...\`、\`E:\\...\`）的运行命令，只写「Ctrl+Shift+S →「🧪 验收」」。
 - **只做只读检查**（查看文件、配置、进程、端口、命令输出），绝不修改、删除、安装任何东西，不用 sudo（确实需要时在结果里提示我手动检查）。
 - 每个实操任务一项检查，在终端打印 ✅/❌，并把 Markdown 结果覆盖写入 \`<结果文件夹>/<序号>-验收结果.md\`：时间、一行「通过：X / Y」、每项 ✅/❌、没通过时的提示（不要直接给答案命令）。
@@ -812,10 +812,11 @@ async function checkTarget(app, Notice, projectDir, file) {
   return { no, dir, scriptRel, text, resultRel: `${dir}/${no}-验收结果.md` };
 }
 
-// 自带脚本内容的一行命令：脚本用 base64 编码嵌进去，所以不依赖任何文件路径，粘贴到哪台 Linux 都能跑
+// 自带脚本内容的一行命令：脚本用 base64 编码嵌进去，所以不依赖任何文件路径，粘贴到哪台 Linux 都能跑。
+// 只用 POSIX sh 语法（不用 bash 的 <(...)），因为阿里云 Workbench 等终端的默认 shell 可能是 sh（dash）。
 function pasteCommand(text) {
   const b64 = Buffer.from(text, 'utf8').toString('base64');
-  return `(d=$(mktemp -d); bash <(echo ${b64} | base64 -d) "$d"; echo; echo '${CHECK_BEGIN}'; cat "$d"/*.md 2>/dev/null; echo '${CHECK_END}'; rm -rf "$d")`;
+  return `(d=$(mktemp -d); echo ${b64} | base64 -d > "$d/check.sh"; bash "$d/check.sh" "$d"; echo; echo '${CHECK_BEGIN}'; cat "$d"/*.md 2>/dev/null; echo '${CHECK_END}'; rm -rf "$d")`;
 }
 
 function extractResult(out) {
