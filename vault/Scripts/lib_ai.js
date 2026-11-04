@@ -99,7 +99,62 @@ function resolveProgram(s) {
 
 // ---------- 输出清理：去掉 Claude Code「讲解型输出风格」的 Insight 块（v3.6） ----------
 function cleanOutput(text) {
-  return String(text || '').replace(/^[ \t]*`?[★✶✻✦]\s*Insight[^\n]*\n[\s\S]*?\n[ \t]*`?[─━-]{8,}`?[ \t]*(?:\n|$)/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  return fixTablePipes(String(text || '').replace(/^[ \t]*`?[★✶✻✦]\s*Insight[^\n]*\n[\s\S]*?\n[ \t]*`?[─━-]{8,}`?[ \t]*(?:\n|$)/gm, '').replace(/\n{3,}/g, '\n\n').trim()).text;
+}
+
+// ---------- 表格里的 | 会被当成列分隔符（v3.6.4） ----------
+// Markdown 表格先按 | 切列、再解析行内代码，所以 `a|b`、[[路径|别名]] 写在表格里会把单元格拆坏。
+// 这里只改「确定不是列分隔符」的 |：表格行里反引号代码中的、[[双链]] 里的，改成 \|（Obsidian 显示出来仍是 |）。
+// 代码块（``` / ~~~）里的内容、已经写成 \| 的、表格外的文字都不动。返回 { text, n }，n = 改了几处。
+const DELIM_RE = /^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+function escapeRowPipes(row) {
+  let out = '', n = 0, i = 0;
+  const esc = (seg) => seg.replace(/\\?\|/g, (m) => (m === '|' ? (n++, '\\|') : m));
+  while (i < row.length) {
+    const ch = row[i];
+    if (ch === '\\') { out += row.slice(i, i + 2); i += 2; continue; }
+    if (ch === '`') {
+      let k = i; while (row[k] === '`') k++;
+      const fence = row.slice(i, k);
+      const re = new RegExp(`(^|[^\`])${fence}(?!\`)`, 'g');
+      re.lastIndex = k;
+      const m = re.exec(row);
+      if (!m) { out += fence; i = k; continue; }   // 没有配对的反引号：当普通字符
+      const end = m.index + m[1].length;
+      out += fence + esc(row.slice(k, end)) + fence; i = end + fence.length; continue;
+    }
+    if (ch === '[' && row[i + 1] === '[') {
+      const end = row.indexOf(']]', i + 2);
+      if (end > 0) { out += '[[' + esc(row.slice(i + 2, end)) + ']]'; i = end + 2; continue; }
+    }
+    out += ch; i++;
+  }
+  return { row: out, n };
+}
+function fixTablePipes(text) {
+  const src = String(text || '');
+  const lines = src.split('\n');
+  const bare = (l) => l.replace(/\r$/, '').replace(/^(\s*>)*\s*/, '');   // 去掉引用框前缀 > 再判断
+  let fence = null, n = 0;
+  const inTable = new Array(lines.length).fill(false);
+  for (let i = 0; i < lines.length; i++) {
+    const b = bare(lines[i]);
+    const f = b.match(/^(`{3,}|~{3,})/);
+    if (fence) { if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !b.slice(f[1].length).trim()) fence = null; continue; }
+    if (f) { fence = f[1]; continue; }
+    // 分隔行（|---|---|）上面一行是表头，下面连续含 | 的行是表格内容
+    if (b.includes('|') && b.includes('-') && DELIM_RE.test(b) && i > 0 && bare(lines[i - 1]).includes('|')) {
+      inTable[i - 1] = true;
+      for (let j = i + 1; j < lines.length; j++) { const bj = bare(lines[j]); if (!bj.trim() || !bj.includes('|') || /^(`{3,}|~{3,})/.test(bj)) break; inTable[j] = true; }
+    }
+  }
+  const out = lines.map((l, i) => {
+    if (!inTable[i] || !l.includes('|')) return l;
+    const r = escapeRowPipes(l);
+    n += r.n;
+    return r.row;
+  });
+  return { text: n ? out.join('\n') : src, n };
 }
 
 // ---------- 额度用完 / 限流：给出明确提示，不当成普通故障（v3.6） ----------
@@ -213,5 +268,5 @@ function terminalLauncher(s) {
 
 // Templater 要求 Scripts 文件夹里每个文件都导出函数，所以导出一个函数并把工具挂在上面
 function lib_ai() { return 'lib_ai 是学习工作流的内部模块，不用直接调用'; }
-Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, cleanOutput, quotaError });
+Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, cleanOutput, quotaError, fixTablePipes });
 module.exports = lib_ai;
