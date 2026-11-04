@@ -102,14 +102,17 @@ function cleanOutput(text) {
   return fixTablePipes(String(text || '').replace(/^[ \t]*`?[★✶✻✦]\s*Insight[^\n]*\n[\s\S]*?\n[ \t]*`?[─━-]{8,}`?[ \t]*(?:\n|$)/gm, '').replace(/\n{3,}/g, '\n\n').trim()).text;
 }
 
-// ---------- 表格里的 | 会被当成列分隔符（v3.6.4） ----------
+// ---------- 表格里的 | 会被当成列分隔符（v3.6.4，v3.6.5 改写法） ----------
 // Markdown 表格先按 | 切列、再解析行内代码，所以 `a|b`、[[路径|别名]] 写在表格里会把单元格拆坏。
-// 这里只改「确定不是列分隔符」的 |：表格行里反引号代码中的、[[双链]] 里的，改成 \|（Obsidian 显示出来仍是 |）。
-// 代码块（``` / ~~~）里的内容、已经写成 \| 的、表格外的文字都不动。返回 { text, n }，n = 改了几处。
+// 这里只改「确定不是列分隔符」的 |：
+//   - 表格行里含 | 的反引号代码 → <code>…</code>，| 写成 &#124;（Obsidian 不认反引号代码里的 \|，会把反斜杠也显示出来）
+//   - [[双链]] 里的 | → \|（Obsidian 官方支持的写法）
+// 代码块（``` / ~~~）里的内容、表格外的文字、已经写成 \| 的都不动。返回 { text, n }，n = 改了几处。
 const DELIM_RE = /^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+// 放进 <code> 的字符全部写成实体：| 不再切列，* _ [ $ 等也不会被当成 Markdown 语法
+const htmlCode = (s) => `<code>${s.replace(/[&<>|\\*_`\[\]$~=#^%!]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>`;
 function escapeRowPipes(row) {
   let out = '', n = 0, i = 0;
-  const esc = (seg) => seg.replace(/\\?\|/g, (m) => (m === '|' ? (n++, '\\|') : m));
   while (i < row.length) {
     const ch = row[i];
     if (ch === '\\') { out += row.slice(i, i + 2); i += 2; continue; }
@@ -121,11 +124,16 @@ function escapeRowPipes(row) {
       const m = re.exec(row);
       if (!m) { out += fence; i = k; continue; }   // 没有配对的反引号：当普通字符
       const end = m.index + m[1].length;
-      out += fence + esc(row.slice(k, end)) + fence; i = end + fence.length; continue;
+      let code = row.slice(k, end);
+      if (/(^|[^\\])\|/.test(code)) {   // 有没转义的 |：改成 <code>
+        if (/^ .*[^ ].* $/.test(code)) code = code.slice(1, -1);   // 和 Markdown 一样去掉两头各一个空格
+        out += htmlCode(code); n++;
+      } else out += fence + code + fence;
+      i = end + fence.length; continue;
     }
     if (ch === '[' && row[i + 1] === '[') {
       const end = row.indexOf(']]', i + 2);
-      if (end > 0) { out += '[[' + esc(row.slice(i + 2, end)) + ']]'; i = end + 2; continue; }
+      if (end > 0) { out += '[[' + row.slice(i + 2, end).replace(/\\?\|/g, (x) => (x === '|' ? (n++, '\\|') : x)) + ']]'; i = end + 2; continue; }
     }
     out += ch; i++;
   }

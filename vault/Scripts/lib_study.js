@@ -67,7 +67,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.6.4';
+const VERSION = 'v3.6.5';
 const PREP_FILE = '准备.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
 const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
@@ -794,7 +794,7 @@ async function healthCheck(app, ctx) {
   const broken = [];
   for (const f of projectNotes(app, ctx.projectDir)) if (AI.fixTablePipes(await app.vault.cachedRead(f)).n) broken.push(f);
   if (broken.length) issues.push({ label: `${broken.length} 篇笔记的表格被 | 拆坏了（${broken.slice(0, 3).map((f) => f.basename).join('、')}${broken.length > 3 ? ' 等' : ''}）`,
-    fixLabel: '把表格里代码和链接中的 | 改成 \\|（显示不变，不再多出一列）',
+    fixLabel: '把表格里代码和链接中的 | 换成不会切列的写法（显示不变，不再多出一列）',
     fix: async () => { const n = await fixTablesIn(app, broken); return `已修好 ${n} 处表格里的 |`; } });
   return issues;
 }
@@ -816,7 +816,7 @@ async function fixTablesIn(app, files) {
 async function fixChangedTables(app, ctx, since) {
   try {
     const n = await fixTablesIn(app, projectNotes(app, ctx.projectDir).filter((f) => f.stat && f.stat.mtime >= since - 2000));
-    if (n) await log(app, ctx, '修正表格', `AI 写的表格里有 ${n} 处 | 会拆坏单元格，已改成 \\|`);
+    if (n) await log(app, ctx, '修正表格', `AI 写的表格里有 ${n} 处 | 会拆坏单元格，已改成不会切列的写法`);
   } catch (e) { await logIssue(app, ctx, '修正表格里的 |', e, '下次按 Ctrl+Shift+S 时「🩺 体检」会再提示'); }
 }
 
@@ -1393,7 +1393,7 @@ ${skill ? `
 ` : ''}
 ## 编辑规则
 - 本项目在 Obsidian 库里的路径是 \`${P}\`。链接一律写从库根目录开始的完整路径，例如 [[${P}/章节/01-xxx]]。
-- 表格里的 \`|\` 会被当成列分隔符，把单元格拆坏。表格里的链接不要用 \`|\` 别名，直接写 [[完整路径]]；单元格里要显示 \`|\` 时（包括反引号代码里的管道符、正则的「或」），一律写成 \`\\|\`，例如写 \`ls \\| wc -l\`，Obsidian 显示为 ls | wc -l。命令本身就含 \`\\|\`（如 grep 基本正则的 a\\|b）时不要放进表格，改放到表格下面的代码块里。
+- 表格里的 \`|\` 会被当成列分隔符，把单元格拆坏（反引号也挡不住）。单元格里要出现 \`|\` 时：普通文字写 \`\\|\`；代码不要用反引号，写成 \`<code>ls &#124; wc -l</code>\`（Obsidian 不认反引号代码里的 \`\\|\`，会把反斜杠也显示出来）；链接写 [[完整路径]]，不要用 \`|\` 别名。复杂的命令放到表格下面的代码块里。
 - 使用 Obsidian 语法：[[双链]]、\`> [!note]\` 提示框、\`$公式$\`、代码块，流程和结构可以用 \`\`\`mermaid 画图。
 - 保留所有指向 \`问答/\`、\`测验/\`、\`实操/\` 的链接，不要删除或改写。
 - 不要删除我写的内容；需要大改时先说明再改。
