@@ -67,7 +67,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.6';
+const VERSION = 'v3.6.4';
 const PREP_FILE = '准备.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
 const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
@@ -790,7 +790,34 @@ async function healthCheck(app, ctx) {
     const miss = AI.resolveProgram(S);
     if (miss) issues.push({ label: miss, fixLabel: '打开 学习设置.md 改路径', fix: async () => { const s = app.vault.getAbstractFileByPath(SETTINGS_FILE); if (s) await app.workspace.getLeaf(true).openFile(s); return '已打开学习设置'; } });
   }
+  // ⑤ 表格里有会把单元格拆开的 |（反引号代码或 [[链接|别名]] 里的，v3.6.4）
+  const broken = [];
+  for (const f of projectNotes(app, ctx.projectDir)) if (AI.fixTablePipes(await app.vault.cachedRead(f)).n) broken.push(f);
+  if (broken.length) issues.push({ label: `${broken.length} 篇笔记的表格被 | 拆坏了（${broken.slice(0, 3).map((f) => f.basename).join('、')}${broken.length > 3 ? ' 等' : ''}）`,
+    fixLabel: '把表格里代码和链接中的 | 改成 \\|（显示不变，不再多出一列）',
+    fix: async () => { const n = await fixTablesIn(app, broken); return `已修好 ${n} 处表格里的 |`; } });
   return issues;
+}
+
+// ---------- 表格里的 |（v3.6.4）：AI 写的表格里，代码或链接中的 | 会被当成列分隔符 ----------
+// 规则写在 CLAUDE.md 里；AI 仍写错时由脚本兜底：AI 的输出在 lib_ai 里自动修，AI 直接改过的笔记在调用结束后修，旧笔记由「🩺 体检」修。
+function projectNotes(app, projectDir) {
+  const pre = projectDir ? `${projectDir}/` : '';
+  return app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(pre) && !/^(资料|卡片)\//.test(f.path.slice(pre.length)));
+}
+async function fixTablesIn(app, files) {
+  let n = 0;
+  for (const f of files) {
+    if (!AI.fixTablePipes(await app.vault.read(f)).n) continue;
+    await app.vault.process(f, (c) => { const r = AI.fixTablePipes(c); n += r.n; return r.text; });
+  }
+  return n;
+}
+async function fixChangedTables(app, ctx, since) {
+  try {
+    const n = await fixTablesIn(app, projectNotes(app, ctx.projectDir).filter((f) => f.stat && f.stat.mtime >= since - 2000));
+    if (n) await log(app, ctx, '修正表格', `AI 写的表格里有 ${n} 处 | 会拆坏单元格，已改成 \\|`);
+  } catch (e) { await logIssue(app, ctx, '修正表格里的 |', e, '下次按 Ctrl+Shift+S 时「🩺 体检」会再提示'); }
 }
 
 // 把提前结算的测验恢复成「进行中」：进度表这一行改回读前、清空日期和得分；章节笔记的测验记录改回（进行中）；删掉测验里夹在题目中间的「测验总结」
@@ -1366,7 +1393,7 @@ ${skill ? `
 ` : ''}
 ## 编辑规则
 - 本项目在 Obsidian 库里的路径是 \`${P}\`。链接一律写从库根目录开始的完整路径，例如 [[${P}/章节/01-xxx]]。
-- 表格里的链接不要用 \`|\` 别名（会把表格拆坏），直接写 [[完整路径]]。
+- 表格里的 \`|\` 会被当成列分隔符，把单元格拆坏。表格里的链接不要用 \`|\` 别名，直接写 [[完整路径]]；单元格里要显示 \`|\` 时（包括反引号代码里的管道符、正则的「或」），一律写成 \`\\|\`，例如写 \`ls \\| wc -l\`，Obsidian 显示为 ls | wc -l。命令本身就含 \`\\|\`（如 grep 基本正则的 a\\|b）时不要放进表格，改放到表格下面的代码块里。
 - 使用 Obsidian 语法：[[双链]]、\`> [!note]\` 提示框、\`$公式$\`、代码块，流程和结构可以用 \`\`\`mermaid 画图。
 - 保留所有指向 \`问答/\`、\`测验/\`、\`实操/\` 的链接，不要删除或改写。
 - 不要删除我写的内容；需要大改时先说明再改。
@@ -1913,7 +1940,7 @@ async function study(tp) {
         ['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
       if (skill) more.push([await app.vault.adapter.exists(rel('路线图.md')) ? '🧭 重新生成路线图' : '🧭 生成路线图', 'roadmap']);
       more.push(['📊 打开进度表', 'progress'], [`🔧 重新升级本项目到 ${VERSION}（一般不用，会自动升级）`, 'upgrade'], ['📥 导入书籍（EPUB / PDF → 按章 Markdown，在终端里完成）', 'import'],
-        ['🆕 新建学习项目', 'new'], ['🔀 切换学习项目', 'switch'], ['🩺 体检本项目（进度对不上、批改中断、空标题）', 'health'], [`💻 打开终端里的 ${AI.terminalName(S)}`, 'terminal'], ['🛠 待修清单（工具问题，有空再处理）', 'fixlist']);
+        ['🆕 新建学习项目', 'new'], ['🔀 切换学习项目', 'switch'], ['🩺 体检本项目（进度对不上、批改中断、空标题、表格拆坏）', 'health'], [`💻 打开终端里的 ${AI.terminalName(S)}`, 'terminal'], ['🛠 待修清单（工具问题，有空再处理）', 'fixlist']);
       const a = await tp.system.suggester(more.map((i) => i[0]), more.map((i) => i[1]), false, '更多操作（Esc 取消）');
       return a ? perform(a, target) : undefined;
     }
@@ -2075,6 +2102,7 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
   const cwd = path.join(app.vault.adapter.getBasePath(), ctx.projectDir);
   const feynman = ctx.kind === '费曼';
   let out;
+  const started = Date.now();
   try {
     if (feynman) snapshot(app);
     // 普通测验的批改只读：结算（得分、日期、进度表、卡片）由脚本做，AI 不再改文件
@@ -2086,6 +2114,7 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
     if (!quota) await logIssue(app, ctx, `批改第 ${ctx.qno} 题（调用 ${S.ai}）`, e, ctx.hasNext ? '继续答下一题' : '稍后重新批改');
     return;
   }
+  if (feynman) await fixChangedTables(app, ctx, started);
   const { ctl, body } = parseOutput(out);
   const finished = ctl.STATUS && ctl.STATUS.includes('完成');
   const end = feynman ? null : parseEndSections(body);
@@ -2127,6 +2156,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
   const waitNotice = new Notice(`⏳ ${S.ai} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
   const readOnly = action === 'today' || action === 'map' || action === 'resume';
   let out;
+  const started = Date.now();
   try {
     if (!readOnly) snapshot(app);
     out = await runClaude(ACTIONS[action](ctx), cwd, { edit: !readOnly, minutes: 12 });
@@ -2143,6 +2173,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     return;
   }
   waitNotice.hide();
+  if (!readOnly) await fixChangedTables(app, ctx, started);
   const { ctl, body } = parseOutput(out);
 
   if (ctl.STOP || ctl.NONE) {
