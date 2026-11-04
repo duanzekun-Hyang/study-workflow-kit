@@ -1609,7 +1609,7 @@ ${ctx.hasNext ? '下一题脚本已经展示给我了，测验还没结束：你
 ${QUESTION_FORMAT}
   （新题最后一行必须是单独的「**我的回答：**」，后面什么都不写；不要让我标把握，脚本会问。）
 - 否则在反馈后按下面的「结束时」处理。`}`}
-${ctx.hasNext || ctx.kind === '费曼' ? '' : `
+${ctx.hasNext || ctx.kind === '费曼' || ctx.answerKind === 'stuck' ? (ctx.answerKind === 'stuck' && ctx.kind !== '费曼' ? '\n这道题还没答完（我只是要提示），测验没有结束：不要写「测验总结」，不要出新题，也不要输出 STATUS 行。' : '') : `
 结束时（只输出，不要修改任何文件；得分、复习日期、进度表、章节笔记、卡片文件都由脚本根据每题的判定自动写入，你不要写得分和日期）：
 在这道题的反馈后面单独输出下面这几段（小标题一字不改，每条一行，以 - 开头；没有就写「- 无」）：
 ## 测验总结
@@ -2100,9 +2100,9 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
       f.results = rs;
     }).catch(() => {});
   }
-  if (finished && ctx.hasNext) {
-    new Notice(`✅ 第 ${ctx.qno} 题已批改（后面还有题，测验继续）`, 4000);
-    await logIssue(app, ctx, `批改第 ${ctx.qno} 题`, new Error('后面还有题，AI 却提前结束了测验；脚本已忽略这次结束'), '继续答下一题');
+  if (finished && !feynman && (ctx.hasNext || ctx.answerKind === 'stuck')) {
+    new Notice(ctx.hasNext ? `✅ 第 ${ctx.qno} 题已批改（后面还有题，测验继续）` : `💡 第 ${ctx.qno} 题的提示已给出，补充回答后再提交`, 5000);
+    await logIssue(app, ctx, `批改第 ${ctx.qno} 题`, new Error(ctx.hasNext ? '后面还有题，AI 却提前结束了测验；脚本已忽略这次结束' : '这一题只是要提示，AI 却结束了测验；脚本已忽略这次结束'), ctx.hasNext ? '继续答下一题' : '补充回答后再提交');
   } else if (finished && feynman) {
     await app.fileManager.processFrontMatter(file, (f) => { f.status = '已完成'; });
     new Notice('🎓 讲解完成！看看「讲解总结」', 8000);
