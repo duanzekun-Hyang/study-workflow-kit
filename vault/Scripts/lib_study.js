@@ -74,19 +74,50 @@ const SPLIT_RE = /^\s*===第\s*\d+\s*题===\s*$/m;
 const STUCK_RE = /^(卡住了|卡住|不会|没思路|看答案)/;
 const END_RE = /^结束[。.!！]?$/;
 // ---------- 回答模板 ----------
-// 题目要写命令 → 在「我的回答」下面放一个命令代码块（粘贴进去不会被 Markdown 改成斜体）；
-// 题目有编号小问（> 1. …？）→ 放上对应的 1. 2. 序号，每个小问各写一行。
+// 题目有编号小问（> 1. …？）→ 放上同号的 1. 2. 序号：
+//   要写命令的小问 → 序号下面放一个代码块（粘贴进去不会被 Markdown 改成斜体）；
+//   既要命令又问「为什么」的小问 → 代码块下面再留一行「说明：」；
+//   其余小问 → 序号后面直接写文字。
+// 没有小问、但题目要写命令 → 「我的回答」下面放一个「命令：」代码块。
+// 小问里都不要命令、但题干要写命令（「写出这条命令，并回答两个问题」）→ 先放「命令：」代码块，再放序号。
 const EMPTY_CODE_RE = /^[ \t]*```[\w-]*[ \t]*\n(?:[ \t]*\n)*[ \t]*```[ \t]*$/gm;
 const EMPTY_SLOT_RE = /^[ \t]*(\d+)[.、)）][ \t]*$/gm;
+const EMPTY_LABEL_RE = /^[ \t]*(命令|说明)[：:][ \t]*$/gm;
+const SUB_CMD_RE = /命令[^？?。，,]{0,6}[？?]|(写出|给出|用|哪条|什么|哪个|一条)[^？?\n]{0,12}(命令|脚本)/;
 function answerTemplate(question) {
   const q = String(question);
+  const fence = '```' + (S.checkShell || 'sh');
+  const subs = [];
+  for (const m of q.matchAll(/^>\s*(\d+)[.、)）]\s+(.+)$/gm)) {
+    if (!/[？?]/.test(m[2]) || subs.some((x) => x.n === m[1])) continue;
+    const cmd = SUB_CMD_RE.test(m[2]);
+    subs.push({ n: m[1], cmd, why: cmd && (m[2].match(/[？?]/g) || []).length >= 2 });
+  }
+  const stem = q.split('\n').filter((l) => !/^>\s*\d+[.、)）]\s/.test(l)).join('\n');
+  const stemCmd = /题型[：:]\s*命令/.test(q) || /(写出|给出|用)[^\n。]{0,10}(一条|这条|完整的?)?(命令|脚本)/.test(stem);
   const parts = [];
-  if (/题型[：:]\s*命令/.test(q) || /(写出|给出|用)[^\n。]{0,10}(一条|这条|完整的?)?(命令|脚本)/.test(q))
-    parts.push('命令：', '```' + (S.checkShell || 'sh'), '', '```');
-  const nums = [];
-  for (const m of q.matchAll(/^>\s*(\d+)[.、)）]\s+(.+)$/gm)) if (/[？?]/.test(m[2]) && !nums.includes(m[1])) nums.push(m[1]);
-  if (nums.length) { if (parts.length) parts.push(''); for (const n of nums) parts.push(`${n}. `); }
+  if (stemCmd && !subs.some((x) => x.cmd)) parts.push('命令：', fence, '', '```');
+  if (subs.length && parts.length) parts.push('');
+  for (const x of subs) {
+    if (!x.cmd) { parts.push(`${x.n}. `); continue; }
+    parts.push(`${x.n}. `, '   ' + fence, '   ', '   ```');
+    if (x.why) parts.push('   说明：');
+  }
   return parts.join('\n');
+}
+// 回答里哪些小问（或「命令」）还空着：按序号切开，去掉没填的模板后看还剩不剩内容
+function blankParts(text) {
+  const t = String(text);
+  const items = [...t.matchAll(/^[ \t]*(\d+)[.、)）][ \t]*(.*)$/gm)];
+  const out = [];
+  const head = items.length ? t.slice(0, items[0].index) : t;
+  if (/^[ \t]*命令[：:][ \t]*$/m.test(head) && head.search(EMPTY_CODE_RE) !== -1) out.push('命令');
+  items.forEach((m, k) => {
+    const body = t.slice(m.index + m[0].length, k + 1 < items.length ? items[k + 1].index : undefined);
+    if (!m[2].trim() && !stripTemplate(body)) out.push(`第 ${m[1]} 小问`);
+    else if (/^[ \t]*```/m.test(body) && body.search(EMPTY_CODE_RE) !== -1) out.push(`第 ${m[1]} 小问的命令`);
+  });
+  return out;
 }
 // 最后一道题下面没有「**我的回答：**」（AI 出新题时漏写了）→ 补在题目提示框后面。
 // 少了它，提交时会找到上一题的「我的回答」，把这一题的回答当成上一题去批改，作答模板也放不上。
@@ -114,7 +145,7 @@ function withTemplate(text) {
 }
 // 去掉没填的模板（空代码块、「命令：」、空的序号），剩下的才是真正写了的回答
 function stripTemplate(text) {
-  return String(text).replace(EMPTY_CODE_RE, '').replace(/^[ \t]*命令[：:][ \t]*$/gm, '').replace(EMPTY_SLOT_RE, '').trim();
+  return String(text).replace(EMPTY_CODE_RE, '').replace(EMPTY_LABEL_RE, '').replace(EMPTY_SLOT_RE, '').trim();
 }
 // 最后一个「我的回答」下面写了内容、还没提交（后面没有把握、批改中提示、反馈框或总结）
 function hasPendingAnswer(content) {
@@ -1454,7 +1485,7 @@ function header(action, ctx) {
 const bankFormat = (n, first) => `${first}然后输出全部 ${n} 道题（第 1 题到第 ${n} 题），每道题前面单独一行写分隔符 ===第N题===（N 是题号），每道题严格用这个格式：
 ${QUESTION_FORMAT}
 题目会一道一道展示给我，所以题目之间不要互相泄露答案；后面的题可以比前面的难一点。
-一道题里有几个小问时，每个小问单独一行，写成 \`> 1. ……？\`、\`> 2. ……？\`（以问号结尾）；要我写命令的题，题型写「命令」。「**我的回答：**」后面什么都不要写，脚本会按题目自动放上作答模板（命令代码块、小问序号）。`;
+一道题里有几个小问时，每个小问单独一行，写成 \`> 1. ……？\`、\`> 2. ……？\`（以问号结尾）；要我写命令的小问，在那一小问里写明「……的命令？」（脚本会在这个小问的序号下面放代码块），不要在题干里笼统地说「写出命令」；整道题只要一条命令、没有小问时，题型写「命令」。「**我的回答：**」后面什么都不要写，脚本会按题目自动放上作答模板。`;
 
 const ACTIONS = {
   today: (ctx) => header('今日学习', ctx) + `我今天的状态：${ctx.state}
@@ -1564,7 +1595,7 @@ ${ctx.dueToday.map((d) => `   - [[${d.link}]]（${d.which}，计划日期 ${d.da
 ${ctx.content}
 """
 
-${ctx.kind === '费曼' ? ACTIONS_FEYNMAN(ctx) : `请批改第 ${ctx.qno} 题最后一次「**我的回答…**」下面的内容。「把握：x/5」是我对这次回答的自评，已经由脚本记录：不要在题目里要求我标把握，也不要说我没标。回答可能带着脚本生成的模板：「命令：」代码块里是我写的命令，1. 2. 等序号对应题目里的同号小问；代码块或序号后面空着，表示那一项没答。
+${ctx.kind === '费曼' ? ACTIONS_FEYNMAN(ctx) : `请批改第 ${ctx.qno} 题最后一次「**我的回答…**」下面的内容。「把握：x/5」是我对这次回答的自评，已经由脚本记录：不要在题目里要求我标把握，也不要说我没标。回答可能带着脚本生成的模板：1. 2. 等序号对应题目里的同号小问，序号下面的代码块是那一小问的命令，「说明：」后面是解释；「命令：」代码块是题干要的命令；代码块、序号或「说明：」后面空着，表示那一项没答。
 ${ctx.answerKind === 'stuck' && ctx.stuckParts && ctx.stuckParts.length ? `第 ${ctx.stuckParts.join('、')} 小问我只写了「?」「不会」「卡住了」之类，其他小问写了回答。这次先不判对错，也不要用 success / warning / failure 提示框：
 - 用 \`> [!tip] 💡 提示\` 提示框，对卡住的小问各给一句方向性提示（不给答案，我还没写思路的，先请我写出现在的想法）；
 - 对已经写了的小问，只用一句话说「方向对 / 有问题，再想想 X」，不给答案；
@@ -1992,8 +2023,7 @@ async function prepareSubmit(tp, app, Notice, file) {
   if (/⏳ (第 \d+ 题批改中|学生正在想问题)/.test(after)) { new Notice('这一题已经提交过了，正在批改'); return null; }
   const answer = stripTemplate(after);
   if (!answer) { new Notice('先在最后一个「我的回答」下面写好回答（卡住了就写“卡住了”+思路）'); return null; }
-  const blanks = [...after.matchAll(EMPTY_SLOT_RE)].map((m) => `第 ${m[1]} 小问`);
-  if (after.search(EMPTY_CODE_RE) !== -1) blanks.unshift('命令');
+  const blanks = blankParts(after);
   if (blanks.length && !END_RE.test(answer) && !STUCK_RE.test(answer.replace(/^\d+[.、)）]\s*/, ''))) {
     const go = await tp.system.suggester([`还有 ${blanks.join('、')} 没写，回去补`, '就这样提交（没写的算没答）'], [false, true], false, `${blanks.join('、')} 还空着`);
     if (!go) return null;
