@@ -134,7 +134,11 @@ async function ask_claude(tp) {
 
   new Notice(`已提问，${S.AI.label(S)} 正在后台回答…`, 4000);
   runClaude(prompt, cwd, S)
-    .then(async (answer) => { await fill(answer); new Notice(`✅ 已回答：${path.basename(filePath)}`, 6000); })
+    .then(async (answer) => {
+      await fill(answer);
+      const brief = String(answer).replace(/^#{1,6}\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      new Notice(`✅ 已回答：${brief}${brief.length >= 120 ? '…' : ''}\n全文在「${filePath.replace(/\.md$/, '')}」`, 12000);
+    })
     .catch(async (e) => {
       const msg = [`> [!error] 调用 ${S.AI.label(S)} 失败`, '> ' + String(e.message).replace(/\n/g, '\n> '), '>',
         '> 排查方法见「学习工作流使用说明」。排查后删掉这篇笔记，在原文里重新选中这段文字再问一次。'].join('\n');

@@ -1,6 +1,7 @@
 # 学习工作流套件（study-workflow-kit）
 
 在 Obsidian 里用 AI 学习：读前问题 → 划线提问 → 自己写总结 → 一题一题测验 → 错题变卡片 → 间隔复习。
+技能模式下按**项目驱动**学：先定一个项目（`项目/任务书.md`），路线图按里程碑组织，每课产出项目里的一块。
 AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek / DeepSeek Harness**，在库里的 `学习设置.md` 一行切换。
 
 > 这个仓库只放**套件代码**。你的笔记库（学习记录）用 Obsidian Git 备份到另一个私有仓库，两者分开：
