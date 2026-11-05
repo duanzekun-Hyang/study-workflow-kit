@@ -1,7 +1,7 @@
 /**
  * 一键打开 AI 终端（Templater 用户脚本）
  * 在当前笔记所属的学习项目文件夹（向上找到 CLAUDE.md 的文件夹）里打开终端，
- * 按「学习设置.md」里的 AI后端 启动 Claude Code / Codex / Claude Code（DeepSeek）。
+ * 按「学习设置.md」里的 AI后端 启动 Claude Code / Codex / Claude Code（DeepSeek）/ DeepSeek Harness。
  * 只在需要终端时使用，例如导入书籍。
  */
 const { spawn } = require('child_process');
@@ -64,7 +64,7 @@ async function open_claude(tp) {
   let ok = await launch('wt.exe', ['-d', cwd, 'cmd', '/k', launcher], cwd);
   if (!ok) ok = await launch('cmd.exe', ['/c', 'start', '', 'cmd', '/k', launcher], cwd);
   const name = S.AI.terminalName(S);
-  new Notice(ok ? `已在「${projectDir || '库根目录'}」打开 ${name}` : `❌ 打开终端失败，请检查「学习设置.md」里的 ${S.backend === 'codex' ? 'codex路径' : 'claude路径'}`, 5000);
+  new Notice(ok ? `已在「${projectDir || '库根目录'}」打开 ${name}` : `❌ 打开终端失败，请检查「学习设置.md」里的 ${S.backend === 'codex' ? 'codex路径' : S.backend === 'dsh' ? 'dsh路径' : 'claude路径'}`, 5000);
   return selection;
 }
 

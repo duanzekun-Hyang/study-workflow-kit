@@ -4,7 +4,7 @@
  * 每一步都依赖前一步：开始之前先做「前置检查」，必须的条件没满足就拦下（🛑），建议的条件没满足就提醒（⚠️）。
  * 练习环境（在哪台机器、怎么登录、用什么 shell、怎么验收）记在每个项目的「准备.md」里，脚本和 AI 都从那里读，不写死。
  * 菜单会根据当前打开的笔记，把最可能要做的操作排在第一位。
- * AI（Claude / Codex / DeepSeek，在「学习设置.md」里切换）在后台运行，只能修改当前学习项目文件夹里的文件。
+ * AI（Claude / Codex / DeepSeek / DSH，在「学习设置.md」里切换）在后台运行，只能修改当前学习项目文件夹里的文件。
  */
 const { execFile, spawn } = require('child_process');
 const path = require('path');
@@ -1341,7 +1341,7 @@ function buildClaudeMdFromAbout({ name, skill, about, projectDir }) {
   const P = projectDir;
   return `# 学习项目：${name}
 
-> 本文件是这个学习项目的说明书（学习工作流 ${VERSION}）。AI 助手（Claude Code / Codex / DeepSeek 等）每次在本文件夹运行时都会先读它。
+> 本文件是这个学习项目的说明书（学习工作流 ${VERSION}）。AI 助手（Claude Code / Codex / DeepSeek / DeepSeek Harness 等）每次在本文件夹运行时都会先读它。
 
 ${about.trim()}
 

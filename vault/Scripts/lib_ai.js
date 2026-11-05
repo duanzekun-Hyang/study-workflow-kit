@@ -5,6 +5,7 @@
  *   codex    = OpenAI Codex CLI（ChatGPT 账号登录）
  *   deepseek = Claude Code 程序 + DeepSeek 的 Anthropic 兼容接口（按量付费 API Key）
  *              （接口地址/模型可改，所以 Kimi、智谱等提供 Anthropic 兼容接口的服务也能用）
+ *   dsh      = DeepSeek Harness 命令行（dsh headless，单次任务；读 DEEPSEEK_API_KEY）
  * 所有后端都读同一套项目说明书 CLAUDE.md / 进度.md，笔记格式完全一样，可以随时来回切换。
  */
 const { spawn } = require('child_process');
@@ -17,6 +18,7 @@ const BACKENDS = {
   claude: { label: 'Claude', terminal: 'Claude Code' },
   codex: { label: 'Codex', terminal: 'Codex' },
   deepseek: { label: 'DeepSeek', terminal: 'Claude Code（DeepSeek）' },
+  dsh: { label: 'DSH', terminal: 'DeepSeek Harness' },
 };
 // 设置项：中文键 → 内部名、默认值
 const AI_KEYS = {
@@ -29,15 +31,17 @@ const AI_KEYS = {
   deepseek密钥变量: ['apiKeyVar', 'DEEPSEEK_API_KEY'],
   deepseek模型: ['apiModel', 'deepseek-flash'],
   deepseek快速模型: ['apiFastModel', 'deepseek-flash'],
+  dsh路径: ['dshPath', 'dsh'],
 };
 const AI_HELP = [
-  '- **AI后端**：claude / codex / deepseek 三选一，改完立即生效（不用重启 Obsidian）',
+  '- **AI后端**：claude / codex / deepseek / dsh 四选一，改完立即生效（不用重启 Obsidian）',
   '- **claude路径**：claude 程序的位置（PowerShell 里运行 `where.exe claude` 可查）。可以写 `%USERPROFILE%` 这样的环境变量；找不到时会自动在常见位置找。deepseek 后端也用它',
   '- **codex路径**：codex 程序的位置，一般保持 codex 即可（`where.exe codex` 可查）',
   '- **codex模型 / codex快速模型**：留空 = Codex 默认模型；快速模型用于划线提问等轻任务',
   '- **deepseek接口**：Anthropic 兼容接口地址。换成 Kimi、智谱等的兼容地址也能用',
   '- **deepseek密钥变量**：存 API Key 的 Windows 环境变量名（Key 本身不要写在这里，这个文件会被同步）',
   '- **deepseek模型 / deepseek快速模型**：想更强可把 deepseek模型 改成 deepseek-v4-pro（更贵）',
+  '- **dsh路径**：DeepSeek Harness 命令行（`dsh.cmd`）的位置；留 `dsh` 表示在 PATH 里找（`where.exe dsh` 可查）。dsh 后端用一次性的 `dsh headless`，需要 DEEPSEEK_API_KEY 环境变量（和 deepseek 后端共用同一个变量）',
 ].join('\n');
 
 function readAISettings(fm) {
@@ -92,9 +96,28 @@ function findClaude(s) {
 /** 检查当前后端的程序能不能找到：找到返回 null（顺便把找到的路径写进 s），找不到返回一句说明 */
 function resolveProgram(s) {
   if (s.backend === 'codex') return null;   // codex 一般在 PATH 里，找不到时调用会给出明确提示
+  if (s.backend === 'dsh') {
+    const p = findDsh(s);
+    if (p) { s.dshPath = p; return null; }
+    return `找不到 DeepSeek Harness 命令行（学习设置里的 dsh路径：${s.dshPath}）。在 PowerShell 运行 where.exe dsh，把结果填进去`;
+  }
   const p = findClaude(s);
   if (p) { s.claudePath = p; return null; }
   return `找不到 Claude Code 程序（学习设置里的 claude路径：${s.claudePath}）。在 PowerShell 运行 where.exe claude，把结果填进去`;
+}
+
+// DSH 命令行（dsh.cmd）的位置：设置项优先，其次 PATH，最后是常见安装位置
+function findDsh(s) {
+  const tried = [expandEnv(s.dshPath), 'dsh'];
+  if (WIN) {
+    tried.push('D:\\deepseek_harness\\resources\\runtime\\cli\\bin\\dsh.cmd');
+    if (process.env.LOCALAPPDATA) tried.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'));
+  }
+  for (const p of tried) { try { if (p && fs.existsSync(p) && fs.statSync(p).isFile()) return p; } catch (_) {} }
+  try {
+    const out = require('child_process').execFileSync(WIN ? 'where.exe' : 'which', ['dsh'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    return out.split(/\r?\n/).map((x) => x.trim()).find((x) => x && fs.existsSync(x)) || null;
+  } catch (_) { return null; }
 }
 
 // ---------- 输出清理：去掉 Claude Code「讲解型输出风格」的 Insight 块（v3.6） ----------
@@ -190,6 +213,15 @@ function quietSettingsFile() {
 }
 /** 生成一次后台调用的命令行。model 用 Claude 的叫法（haiku = 快速；空 = 默认），这里翻译成各后端自己的模型。 */
 function buildCall(s, { edit = true, model = '' } = {}) {
+  if (s.backend === 'dsh') {
+    // dsh headless：任务从标准输入进去（参数 - 表示读 stdin），最终回答从标准输出出来。
+    // 必须带 --approval-policy never，否则无人值守时会停在「要不要允许」等确认。
+    if (!process.env.DEEPSEEK_API_KEY) {
+      throw new Error('dsh 后端需要环境变量 DEEPSEEK_API_KEY（DeepSeek API Key）。在 PowerShell 运行 setx DEEPSEEK_API_KEY "你的Key"，然后完全退出并重新打开 Obsidian');
+    }
+    const args = ['headless', '--approval-policy', 'never', '--permission-mode', edit ? 'workspace-write' : 'read-only', '-'];
+    return { cmd: s.dshPath || 'dsh', args, env: {} };
+  }
   if (s.backend === 'codex') {
     const m = FAST.test(model) ? s.codexFastModel : CLAUDE_ALIAS.test(model) || !model ? s.codexModel : model;
     const args = ['exec', '--skip-git-repo-check', '--color', 'never', '--sandbox', edit ? 'workspace-write' : 'read-only'];
@@ -231,7 +263,7 @@ function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
     child.stderr.on('data', (d) => { err += d; if (err.length > 200000) err = err.slice(-100000); });
     child.on('error', (e) => {
       if (done) return; done = true; clearTimeout(timer);
-      const which = s.backend === 'codex' ? 'codex路径' : 'claude路径';
+      const which = s.backend === 'codex' ? 'codex路径' : s.backend === 'dsh' ? 'dsh路径' : 'claude路径';
       reject(new Error(e.code === 'ENOENT' ? `找不到程序 ${call.cmd}，请检查「学习设置.md」里的 ${which}` : e.message));
     });
     child.on('close', (code) => {
@@ -239,6 +271,12 @@ function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
       const text = out.trim();
       if (code !== 0 && !text) {
         const tail = err.trim().split('\n').slice(-15).join('\n');
+        if (s.backend === 'dsh' && /MISSING_CREDENTIAL|no API key for provider/i.test(tail)) {
+          return reject(new Error('dsh 找不到 DeepSeek API Key：在 PowerShell 运行 setx DEEPSEEK_API_KEY "你的Key"，然后完全退出并重新打开 Obsidian。原始信息：' + tail.slice(0, 200)));
+        }
+        if (s.backend === 'dsh' && /\bAUTH\b|Authentication Fails/i.test(tail)) {
+          return reject(new Error('DeepSeek API Key 无效或余额不足（dsh 后端）。去 platform.deepseek.com 检查 Key 和余额。原始信息：' + tail.slice(0, 200)));
+        }
         return reject(quotaError(s, tail) || new Error(tail || `${label(s)} 退出码 ${code}`));
       }
       // 额度用完时 Claude Code 会把提示打印在标准输出里，不能当成回答写进笔记
@@ -256,6 +294,16 @@ function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
 /** 打开交互终端用的 .cmd 启动文件（放在系统临时目录，不进笔记库；不含 API Key，只引用环境变量）。 */
 function terminalLauncher(s) {
   const lines = ['@echo off', 'chcp 65001 >nul'];
+  if (s.backend === 'dsh') {
+    // DSH 没有交互式 TUI 配置：终端里要用的「AI」就是 DeepSeek Harness 应用本身
+    const root = s.dshPath ? path.resolve(path.dirname(s.dshPath), '..', '..', '..', '..') : '';
+    const exe = root ? path.join(root, 'DeepSeek Harness.exe') : '';
+    lines.push(exe && fs.existsSync(exe) ? `start "" "${exe}"` : `echo 找不到 DeepSeek Harness 应用${exe ? '（' + exe + '）' : ''}，请从开始菜单打开`);
+    lines.push('exit /b 0');
+    const f = path.join(os.tmpdir(), 'study-ai-dsh.cmd');
+    fs.writeFileSync(f, lines.join('\r\n') + '\r\n', 'utf8');
+    return f;
+  }
   let cmd;
   if (s.backend === 'codex') cmd = `"${s.codexPath || 'codex'}"`;
   else {

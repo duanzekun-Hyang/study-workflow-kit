@@ -1,7 +1,7 @@
 # 学习工作流套件（study-workflow-kit）
 
 在 Obsidian 里用 AI 学习：读前问题 → 划线提问 → 自己写总结 → 一题一题测验 → 错题变卡片 → 间隔复习。
-AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek**，在库里的 `学习设置.md` 一行切换。
+AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek / DeepSeek Harness**，在库里的 `学习设置.md` 一行切换。
 
 > 这个仓库只放**套件代码**。你的笔记库（学习记录）用 Obsidian Git 备份到另一个私有仓库，两者分开：
 > 升级套件不会碰笔记，换 AI 也不用改笔记。
@@ -49,5 +49,6 @@ AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek**，在库�
 - `claude`：Claude Code（默认）
 - `codex`：先 `npm install -g @openai/codex`，再运行 `codex` 用 ChatGPT 账号登录
 - `deepseek`：`setx DEEPSEEK_API_KEY "sk-你的Key"`，然后完全退出并重开 Obsidian（借用 Claude Code 程序，模型换成 DeepSeek）
+- `dsh`：DeepSeek Harness 命令行（`dsh headless`），不经过 Claude Code。同样先 `setx DEEPSEEK_API_KEY "sk-你的Key"`，然后完全退出并重开 Obsidian；`dsh路径` 留空时自动在 PATH 和常见安装位置找
 
 详细说明、注意事项、常见问题见 `vault/学习工作流使用说明.md`（装好后在库根目录）。
