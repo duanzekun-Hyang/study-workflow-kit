@@ -14,6 +14,7 @@ async function study(tp) {
   try {
     try { delete require.cache[require.resolve(file)]; } catch (_) {}
     main = require(file);
+    try { window.__studyLib = main; } catch (_) {}
   } catch (e) {
     new tp.obsidian.Notice(`❌ 找不到或读不了 ${folder}/lib_study.js：${e.message}\n请在套件文件夹里重新双击「安装.cmd」`, 15000);
     return tp.file.selection ? tp.file.selection() || '' : '';

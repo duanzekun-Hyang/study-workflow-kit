@@ -1,0 +1,9 @@
+{
+  "id": "study-panel",
+  "name": "学习面板",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "把学习面板固定到右侧边栏：当前项目、里程碑、下一步、到期复习、薄弱点。",
+  "author": "study-workflow-kit",
+  "isDesktopOnly": false
+}
