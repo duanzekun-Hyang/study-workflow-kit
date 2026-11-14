@@ -244,8 +244,9 @@ const needShell = (cmd) => WIN && !/\.exe$/i.test(cmd);
 const q = (a) => (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
 
 /** 后台运行 AI：prompt 走标准输入，返回最终回答文本。 */
-function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
-  return new Promise((resolve, reject) => {
+function run(s, prompt, cwd, opts = {}) {
+  const { edit = true, minutes = 10, model = '' } = opts;
+  const once = () => new Promise((resolve, reject) => {
     let call;
     if (s.backend !== 'codex') { const miss = resolveProgram(s); if (miss) return reject(new Error(miss)); }
     try { call = buildCall(s, { edit, model }); } catch (e) { return reject(e); }
@@ -289,6 +290,19 @@ function run(s, prompt, cwd, { edit = true, minutes = 10, model = '' } = {}) {
     child.stdin.on('error', () => {});
     child.stdin.end(prompt, 'utf8');
   });
+
+  if (s.backend !== 'dsh') return once();
+  // dsh 与桌面端共用 ~/.dsh：并发调用时偶尔会在保存会话/配置时抛 null.saving 或 EPERM。
+  // 用一个全局链把 dsh 调用串起来，失败再重试一次。
+  const g = (typeof window !== 'undefined' ? window : globalThis);
+  g.__dshChain = g.__dshChain || Promise.resolve();
+  const job = g.__dshChain.then(() => once()).catch((e) => {
+    const msg = String((e && e.message) || '');
+    if (!/reading 'saving'|Cannot read propert|EPERM.*profiles/i.test(msg)) throw e;
+    return new Promise((r) => setTimeout(r, 1500)).then(once);
+  });
+  g.__dshChain = job.then(() => {}, () => {});
+  return job;
 }
 
 /** 打开交互终端用的 .cmd 启动文件（放在系统临时目录，不进笔记库；不含 API Key，只引用环境变量）。 */

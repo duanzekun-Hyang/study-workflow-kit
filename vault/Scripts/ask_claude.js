@@ -49,6 +49,27 @@ function findProjectDir(app, startDir) {
   }
 }
 
+// 选区是否在 ``` 代码块里（代码块里 Obsidian 不解析双链，链接会原样显示）
+function inFence(editor) {
+  const from = editor.getCursor('from');
+  let fences = 0;
+  for (let i = 0; i < from.line; i++) if (/^\s*```/.test(editor.getLine(i))) fences++;
+  return fences % 2 === 1;
+}
+function fenceEndLine(editor, line) {
+  for (let i = line + 1; i < editor.lineCount(); i++) if (/^\s*```\s*$/.test(editor.getLine(i))) return i;
+  return editor.lineCount() - 1;
+}
+// 选区是否在行内代码（单个反引号）里：前面有未闭合的反引号，后面有闭合的
+function inInlineCode(editor) {
+  const from = editor.getCursor('from');
+  const line = editor.getLine(from.line);
+  const before = line.slice(0, from.ch);
+  const after = line.slice(from.ch);
+  if ((before.match(/`/g) || []).length % 2 === 0) return false;
+  return /`/.test(after);
+}
+
 function pickContext(content, selection, radius = 2500) {
   const i = content.indexOf(selection);
   if (i === -1) return content.slice(0, radius * 2);
@@ -150,6 +171,28 @@ async function ask_claude(tp) {
   const trail = selection.match(/\s*$/)[0];
   const core = selection.trim();
   const plain = !/[\[\]|\n`$]/.test(core) && core.length <= 80;
+  const mdView = app.workspace.getActiveViewOfType(tp.obsidian.MarkdownView);
+  const editor = mdView && mdView.editor;
+  if (editor && inFence(editor)) {
+    // 代码块里不能放双链：保持原命令不变，把提问链接放到代码块下面
+    const end = fenceEndLine(editor, editor.getCursor('from').line);
+    editor.replaceRange(`\n\n> 划线提问：[[${filePath}|❓]]`, { line: end, ch: editor.getLine(end).length });
+    return selection;
+  }
+  const from = editor && editor.getCursor('from');
+  if (editor && inInlineCode(editor)) {
+    // 行内代码里不能放双链：保持原文，把链接加到这一行末尾
+    const line = editor.getCursor('to').line;
+    const text = editor.getLine(line);
+    const link = /^\s*\|/.test(text) ? `[[${filePath}]]` : `[[${filePath}|❓]]`;
+    const ch = /^\s*\|/.test(text) && /\|\s*$/.test(text) ? text.lastIndexOf('|') : text.length;
+    editor.replaceRange(` ${link}`, { line, ch });
+    return selection;
+  }
+  if (editor && from && /^\s*\|/.test(editor.getLine(from.line))) {
+    // 表格单元格里不要用 | 别名，否则会被当成列分隔符
+    return `${lead}[[${filePath}]]${trail}`;
+  }
   return plain ? `${lead}[[${filePath}|${core}]]${trail}` : `${selection} [[${filePath}|❓]]`;
 }
 

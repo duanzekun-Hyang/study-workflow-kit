@@ -69,7 +69,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.10.4';
+const VERSION = 'v3.10.11';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -87,7 +87,7 @@ const EMPTY_CODE_RE = /^[ \t]*```[\w-]*[ \t]*\n(?:[ \t]*\n)*[ \t]*```[ \t]*$/gm;
 const EMPTY_SLOT_RE = /^[ \t]*(\d+)[.、)）][ \t]*$/gm;
 const EMPTY_LABEL_RE = /^[ \t]*(命令|说明)[：:][ \t]*$/gm;
 const SUB_CMD_RE = /命令[^？?。，,]{0,6}[？?]|(写出|给出|用|哪条|什么|哪个|一条)[^？?\n]{0,12}(命令|脚本)/;
-function answerTemplate(question) {
+function answerTemplate(question, onlyParts) {
   const q = String(question);
   const fence = '```' + (S.checkShell || 'sh');
   const subs = [];
@@ -98,10 +98,12 @@ function answerTemplate(question) {
   }
   const stem = q.split('\n').filter((l) => !/^>\s*\d+[.、)）]\s/.test(l)).join('\n');
   const stemCmd = /题型[：:]\s*命令/.test(q) || /(写出|给出|用)[^\n。]{0,10}(一条|这条|完整的?)?(命令|脚本)/.test(stem);
+  const pick = (n) => !onlyParts || !onlyParts.length || onlyParts.includes(Number(n));
   const parts = [];
-  if (stemCmd && !subs.some((x) => x.cmd)) parts.push('命令：', fence, '', '```');
+  if (stemCmd && (!onlyParts || !onlyParts.length) && !subs.some((x) => x.cmd)) parts.push('命令：', fence, '', '```');
   if (subs.length && parts.length) parts.push('');
   for (const x of subs) {
+    if (!pick(x.n)) continue;
     if (!x.cmd) { parts.push(`${x.n}. `); continue; }
     parts.push(`${x.n}. `, '   ' + fence, '   ', '   ```');
     if (x.why) parts.push('   说明：');
@@ -139,11 +141,11 @@ function ensureAnswerMark(text) {
   return t.slice(0, h.index) + q + '\n\n**我的回答：**' + (rest.trim() ? '\n' + rest : '');
 }
 // 文本以空的「**我的回答：**」结尾时，按最后一道题补上回答模板
-function withTemplate(text) {
+function withTemplate(text, onlyParts) {
   const t = ensureAnswerMark(text);
-  if (!/\*\*我的回答：\*\*$/.test(t)) return t;
+  if (!/\*\*我的回答(?:（补充）)?：\*\*$/.test(t)) return t;
   const heads = [...t.matchAll(/^## 第\s*\d+\s*题/gm)];
-  const tpl = answerTemplate(heads.length ? t.slice(heads[heads.length - 1].index) : t);
+  const tpl = answerTemplate(heads.length ? t.slice(heads[heads.length - 1].index) : t, onlyParts);
   return tpl ? `${t}\n\n${tpl}` : t;
 }
 // 去掉没填的模板（空代码块、「命令：」、空的序号），剩下的才是真正写了的回答
@@ -1492,6 +1494,7 @@ ${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成�
 ${skill ? `
 ## 自动验收脚本规范（实操/<序号>-check.sh）
 - 在我的练习环境（准备.md「环境档案」写的那台机器）里运行，用 准备.md 的「验收解释器」执行（默认 bash；写的是 sh 时脚本只能用 POSIX sh 语法）。第一个参数是写结果的文件夹（学习助手会传一个已存在的临时文件夹，脚本不用自己创建）；脚本内容可能通过 stdin 传入，所以脚本里的命令不要读 stdin。
+- 脚本可能在 root 下运行（准备.md 的「SSH主机」填的是 root@…），但练习在普通用户家目录：先用 $HOME，找不到时遍历 /home/*/practice/<序号> 找到练习目录；涉及 /var/log 等权限相关统计时，用 runuser -u <练习用户> 执行，保证和练习者看到的一致。
 - 学习助手负责把脚本送到练习环境、把结果写回 \`实操/<序号>-验收结果.md\`（方式由「学习设置.md」的「验收方式」决定）。讲义里不要写本机路径（如 \`/mnt/e/...\`、\`E:\\...\`）的运行命令，只写「Ctrl+Shift+S →「🧪 验收」」。
 - **只做只读检查**（查看文件、配置、进程、端口、命令输出），绝不修改、删除、安装任何东西，不用 sudo（确实需要时在结果里提示我手动检查）。
 - 每个实操任务一项检查，在终端打印 ✅/❌，并把 Markdown 结果覆盖写入 \`<结果文件夹>/<序号>-验收结果.md\`：时间、一行「通过：X / Y」、每项 ✅/❌、没通过时的提示（不要直接给答案命令）。
@@ -1915,17 +1918,22 @@ function decideNext(info) {
   if (!skill && !rows.length) return books.length ? { kind: 'import', label: `导入书籍《${books[0]}》` } : { kind: 'addBook', label: '把书放进 资料/原书' };
   if (gapDays >= resumeDays && !String(todayHead || '').includes(`接上次的进度 ${today}`)) return { kind: 'resume', label: `接上次的进度（${gapDays} 天没学了）` };
   if (quizzes.length) return { kind: 'quiz', label: `接着做测验「${quizzes[0].basename}」`, file: quizzes[0] };
+  // 当前课没做完的事优先于卡片和到期复习：否则“复习”会把没通过的实操/没写的总结挡在后面，一直欠着
+  if (current) {
+    const nn = String(current.no).padStart(2, '0');
+    if (!current.note) return { kind: 'next', label: `准备第 ${nn} ${U}` };
+    if (skill && current.check.hasScript && !(current.check.ran && current.check.pass === current.check.total)) {
+      const c = current.check;
+      const detail = c.ran && c.pass !== null ? `验收 ${c.pass}/${c.total} 未通过` : '还没跑验收';
+      return { kind: 'practice', label: `第 ${nn} 课：${detail}，先补没过的任务`, file: current.note, check: c };
+    }
+    if (!current.summary) return { kind: 'summary', label: `第 ${nn} ${U}：学完后写「我的总结」`, file: current.note };
+    return { kind: 'review', label: `第 ${nn} ${U}：检查总结 → 测验`, file: current.note };
+  }
   // 卡片：测验刚做完时趁热审草稿；到期卡片几分钟就能刷完。今天点过「结束」的就不再拦在前面
   if (cards && cards.drafts && !cards.seen.audit) return { kind: 'cardAudit', label: `审 ${cards.drafts} 张新卡片（AI 根据错题写的草稿）` };
   if (cards && cards.due && !cards.seen.review) return { kind: 'cards', label: `刷 ${cards.due} 张到期卡片（约 ${Math.max(1, Math.round(cards.due * 0.5))} 分钟）` };
   if (due.length) return { kind: 'recall', label: `复习到期的 ${Math.min(due.length, info.reviewCap)} 项${due.length > info.reviewCap ? `（另有 ${due.length - info.reviewCap} 项顺延）` : ''}` };
-  if (current) {
-    const nn = String(current.no).padStart(2, '0');
-    if (!current.note) return { kind: 'next', label: `准备第 ${nn} ${U}` };
-    if (skill && current.check.hasScript && !(current.check.ran && current.check.pass === current.check.total)) return { kind: 'practice', label: `第 ${nn} 课：动手实操 → 验收`, file: current.note };
-    if (!current.summary) return { kind: 'summary', label: `第 ${nn} ${U}：学完后写「我的总结」`, file: current.note };
-    return { kind: 'review', label: `第 ${nn} ${U}：检查总结 → 测验`, file: current.note };
-  }
   if (nextNo !== null) return { kind: 'next', label: `开始第 ${String(nextNo).padStart(2, '0')} ${U}` };
   return { kind: 'done', label: `全部${U}都学过了` + (skill ? '，按 项目/任务书.md 做一次项目复盘、补齐交付物' : '') };
 }
@@ -2029,9 +2037,10 @@ async function continueLearning(tp, app, Notice, ctx, perform) {
       case 'recall': return perform('recall', null, { fromContinue: true });
       case 'practice': {
         await app.workspace.getLeaf(true).openFile(d.file);
-        const ans = await tp.system.suggester(['🧪 实操做完了，现在验收', '📖 还没做完，接着学'], ['check', 'read'], false, d.label);
+        const detail = d.check && d.check.ran && d.check.pass !== null ? `（验收 ${d.check.pass}/${d.check.total}）` : '';
+        const ans = await tp.system.suggester(['🧪 都过了，继续', '📖 还有没过的，回去做'], ['check', 'read'], false, `${d.label}${detail}`);
         if (ans === 'check') return perform('check', d.file, { fromContinue: true });
-        new Notice('📖 讲义末尾有实操任务。做完后再按「▶ 继续学习」验收', 8000); return;
+        new Notice(`📖 验收结果里 ❌ 的项就是还没过的${detail}。讲义末尾有对应任务，做完再回来验收`, 10000); return;
       }
       case 'summary': await app.workspace.getLeaf(true).openFile(d.file); new Notice('✍️ 学完后合上讲义，在「我的总结」里用自己的话写 5 行左右，写完再按「▶ 继续学习」', 10000); return;
       case 'review': return perform('review', d.file, { fromContinue: true });
@@ -2131,6 +2140,8 @@ async function study(tp, presetAction) {
       more.push(['▶️ 开始新一课 / 新一章（跳过「继续学习」的判断）', 'next'], ['🔁 今日复习', 'recall'],
         [`🃏 刷卡片（${cc.due} 张到期 / 共 ${cc.total} 张）`, 'cards'], [`🃏 审卡片（${cc.drafts} 张待审）`, 'cardAudit'],
         ['🧭 接上次的进度', 'resume'], ['🔄 同步划线提问（分析卡点、更新薄弱点）', 'sync'], ['🗺️ 更新知识地图（Canvas）', 'map'],
+        ['📋 学习面板（一页看进度）', 'panel'],
+        [window.__studySession ? '⏹ 结束学习会话' : '⏱ 学习会话（beta：自动推进 3 步）', window.__studySession ? 'sessionEnd' : 'session'],
         ['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
       if (skill) more.push([await app.vault.adapter.exists(rel('路线图.md')) ? '🧭 重新生成路线图' : '🧭 生成路线图', 'roadmap']);
       more.push(['📊 打开进度表', 'progress'], [`🔧 重新升级本项目到 ${VERSION}（一般不用，会自动升级）`, 'upgrade'], ['📥 导入书籍（EPUB / PDF → 按章 Markdown，在终端里完成）', 'import'],
@@ -2231,12 +2242,9 @@ async function study(tp, presetAction) {
     }
     let hint = '';
     try { hint = decideNext(await gatherInfo(app, { ...baseCtx, filePath: active ? active.path : '' }, active ? active.path : '')).label; } catch (_) {}
-    const inSession = !!(window.__studySession && window.__studySession.projectDir === projectDir);
     items.push([`▶ 继续学习${viaLast ? `「${name}」` : ''}${hint ? `（下一步：${hint}）` : ''}`, 'continue']);
-    items.push([inSession ? '⏹ 结束学习会话' : '⏱ 学习会话（自动推进 3 步，遇到动手的步骤停）', inSession ? 'sessionEnd' : 'session']);
     items.push(['☀️ 今日学习（排好今天的计划）', 'today']);
     items.push(['💬 给 AI 留言（让它修改笔记、调整计划…）', 'message']);
-    items.push(['📋 学习面板（一页看进度）', 'panel']);
     const nFix = await fixCount(app);
     items.push([`⋯ 更多${nFix ? `（待修清单 ${nFix} 条，有空再看）` : ''}`, 'more']);
   } else {
@@ -2293,7 +2301,7 @@ async function prepareSubmit(tp, app, Notice, file) {
   const kind = ((app.metadataCache.getFileCache(file) || {}).frontmatter || {}).kind || '';
   // 某个小问后面只写了「?」「不会」「卡住了」：这一小问求提示，整题先不判
   const stuckParts = kind === '费曼' ? [] : answer.split('\n').map((l) => l.trim().match(/^(\d+)[.、)）]\s*(.*)$/))
-    .filter((m) => m && /^(?:[?？]+|不会|不知道|卡住了?|没思路)[。.！!]?$/.test(m[2].trim())).map((m) => Number(m[1]));
+    .filter((m) => m && /^(?:[?？]+|不会|不知道|卡住了?|没思路)/.test(m[2].trim())).map((m) => Number(m[1]));
   const answerKind = END_RE.test(answer) ? 'end' : (kind !== '费曼' && (STUCK_RE.test(firstLine) || stuckParts.length)) ? 'stuck' : 'normal';
   let confidence = '';
   if (answerKind === 'normal' && kind !== '费曼') {
@@ -2350,7 +2358,7 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
   const finished = ctl.STATUS && ctl.STATUS.includes('完成');
   const end = feynman ? null : parseEndSections(body);
   // 结束时 AI 输出的「测验总结 / 薄弱点 / 卡片」不直接放进文件，由脚本整理后写入
-  await replaceOrAppend(app, file, ph, withTemplate(feynman || !finished ? body : end.feedback || (ctx.answerKind === 'end' ? '> [!info] 测验提前结束' : '（这一题没有单独的反馈）')));
+  await replaceOrAppend(app, file, ph, withTemplate(feynman || !finished ? body : end.feedback || (ctx.answerKind === 'end' ? '> [!info] 测验提前结束' : '（这一题没有单独的反馈）'), ctx.stuckParts));
   if (!feynman && ctx.answerKind === 'normal') {
     const j = judgeOf(body);
     const t = window.moment ? window.moment().format('YYYY-MM-DD HH:mm') : ctx.today;
