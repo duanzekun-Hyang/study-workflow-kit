@@ -3,7 +3,7 @@
   用法：双击「安装.cmd」，或在 PowerShell 里运行
         powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Vault "D:\study with AI"] [-Trial]
   - 第一次运行会问 Obsidian 库的位置，记在 install.config.json（只存在本机，不上传 GitHub）
-  - 覆盖：Scripts、Templates、学习工作流指令、学习工作流使用说明.md、Claude 的 study-book 技能
+  - 覆盖：Scripts、Templates、学习工作流指令、学习工作流使用说明.md、教学规范.md、Claude 的 study-book 技能
   - 不会动：学习设置.md、你的学习项目、笔记、卡片；库里已有的 .gitignore
   - 加 -Trial 才会复制试运行项目（学习\_试运行）
 #>
@@ -42,6 +42,8 @@ foreach ($d in 'Scripts', 'Templates', '学习工作流指令') {
 }
 Copy-Item -LiteralPath (Join-Path $Src '学习工作流使用说明.md') -Destination $Vault -Force
 Write-Host '  ✓ 学习工作流使用说明.md'
+Copy-Item -LiteralPath (Join-Path $Src '教学规范.md') -Destination $Vault -Force
+Write-Host '  ✓ 教学规范.md'
 
 $Ignore = Join-Path $Vault '.gitignore'
 if (Test-Path -LiteralPath $Ignore) { Write-Host '  - .gitignore 已存在，保留你的版本' }

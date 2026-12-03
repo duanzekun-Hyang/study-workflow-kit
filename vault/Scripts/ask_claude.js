@@ -90,13 +90,40 @@ function runClaude(prompt, cwd, S) {
   return S.AI.run(S, prompt, cwd, { edit: false, minutes: TIMEOUT_MINUTES, model: S.askModel });
 }
 
+// 阅读视图里没有编辑器，直接写源文件：先尝试把选中文字替换成「原文 + ❓链接」，
+// 找不到（渲染文本和源码不完全一致）就在文件末尾追加一条提问记录。
+async function markInSource(app, sourceFile, selection, filePath) {
+  if (!sourceFile) return false;
+  const link = `[[${filePath}|❓]]`;
+  let replaced = false;
+  await app.vault.process(sourceFile, (c) => {
+    const i = c.indexOf(selection);
+    if (i === -1) return c;
+    replaced = true;
+    return c.slice(0, i) + selection + ' ' + link + c.slice(i + selection.length);
+  });
+  if (replaced) return 'inline';
+  await app.vault.process(sourceFile, (c) => c.trimEnd() + `\n\n> 划线提问：${selection.replace(/\n/g, ' ')} ${link}\n`);
+  return 'appended';
+}
+
 async function ask_claude(tp) {
   const app = tp.app || window.app;
   const { Notice } = tp.obsidian;
+  const sourceFile = app.workspace.getActiveFile();
 
-  const selection = tp.file.selection();
+  const view = app.workspace.getActiveViewOfType(tp.obsidian.MarkdownView);
+  const reading = !!(view && view.getMode && view.getMode() === 'preview');
+  let selection = tp.file.selection ? tp.file.selection() || '' : '';
+  // 实时预览也属于 source 模式，tp.file.selection() 有时为空；依次退回 Obsidian Editor 和 DOM 选区
+  if (!selection.trim() && view && view.editor && view.editor.getSelection) {
+    selection = view.editor.getSelection() || '';
+  }
+  if (!selection.trim() && window.getSelection) {
+    selection = String(window.getSelection().toString() || '');
+  }
   if (!selection || !selection.trim()) {
-    new Notice('请先选中要提问的文字（需要在编辑模式或实时预览下）');
+    new Notice('请先选中要提问的文字（实时预览、阅读视图、源码模式都可以）');
     return '';
   }
 
@@ -158,7 +185,17 @@ async function ask_claude(tp) {
     .then(async (answer) => {
       await fill(answer);
       const brief = String(answer).replace(/^#{1,6}\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 120);
-      new Notice(`✅ 已回答：${brief}${brief.length >= 120 ? '…' : ''}\n全文在「${filePath.replace(/\.md$/, '')}」`, 12000);
+      let extra = '';
+      if (reading && sourceFile) {
+        try {
+          const how = await markInSource(app, sourceFile, selection, filePath);
+          if (view && view.file && sourceFile && view.file.path === sourceFile.path && view.previewMode && view.previewMode.rerender) {
+            try { view.previewMode.rerender(true); } catch (_) {}
+          }
+          extra = how === 'inline' ? '\n（已在原文标注「❓」）' : '\n（原文里没找到这段文字，已在文件末尾追加提问记录）';
+        } catch (e) { extra = '\n（原文标注失败：' + e.message + '）'; }
+      }
+      new Notice(`✅ 已回答：${brief}${brief.length >= 120 ? '…' : ''}\n全文在「${filePath.replace(/\.md$/, '')}」${extra}`, 12000);
     })
     .catch(async (e) => {
       const msg = [`> [!error] 调用 ${S.AI.label(S)} 失败`, '> ' + String(e.message).replace(/\n/g, '\n> '), '>',
@@ -167,10 +204,10 @@ async function ask_claude(tp) {
       new Notice(`❌ 调用 ${S.AI.label(S)} 失败：` + e.message, 10000);
     });
 
+  if (reading) return selection;   // 阅读模式：回答完成后由 markInSource 写回原文
   const lead = selection.match(/^\s*/)[0];
   const trail = selection.match(/\s*$/)[0];
   const core = selection.trim();
-  const plain = !/[\[\]|\n`$]/.test(core) && core.length <= 80;
   const mdView = app.workspace.getActiveViewOfType(tp.obsidian.MarkdownView);
   const editor = mdView && mdView.editor;
   if (editor && inFence(editor)) {
@@ -190,10 +227,10 @@ async function ask_claude(tp) {
     return selection;
   }
   if (editor && from && /^\s*\|/.test(editor.getLine(from.line))) {
-    // 表格单元格里不要用 | 别名，否则会被当成列分隔符
-    return `${lead}[[${filePath}]]${trail}`;
+    // 表格单元格里不要用 | 别名，否则会被当成列分隔符；保留原文并转义 |
+    return `${lead}${core.replace(/\|/g, '\\|')} [[${filePath}]]${trail}`;
   }
-  return plain ? `${lead}[[${filePath}|${core}]]${trail}` : `${selection} [[${filePath}|❓]]`;
+  return `${selection} [[${filePath}|❓]]`;
 }
 
 module.exports = ask_claude;
