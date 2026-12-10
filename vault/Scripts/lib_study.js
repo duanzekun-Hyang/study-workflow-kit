@@ -69,7 +69,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.10.19';
+const VERSION = 'v3.10.20';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -216,6 +216,16 @@ async function appendToFile(app, file, text) {
 async function replaceOrAppend(app, file, oldStr, newStr) {
   if (!(await replaceInFile(app, file, oldStr, newStr))) await appendToFile(app, file, `\n\n${newStr}\n`);
 }
+async function readLatest(app, file) {
+  const eds = editorsOf(app, file);
+  if (eds.length && eds[0].view && eds[0].view.editor) return eds[0].view.editor.getValue();
+  return app.vault.read(file);
+}
+async function flushEditors(app, file) {
+  for (const l of editorsOf(app, file)) {
+    if (l.view && typeof l.view.save === 'function') { try { await l.view.save(); } catch (_) {} }
+  }
+}
 
 async function writeFile(app, p, content) {
   const f = app.vault.getAbstractFileByPath(p);
@@ -229,6 +239,7 @@ function snapshot(app) {
 }
 
 const bankPath = (quizPath) => quizPath.replace(/([^/]+)\.md$/, '.题库/$1.json');
+const rubricPath = (quizPath) => quizPath.replace(/([^/]+)\.md$/, '.题库/$1.rubrics.json');
 async function readBank(app, quizPath) {
   try { return JSON.parse(await app.vault.adapter.read(bankPath(quizPath))); } catch (_) { return []; }
 }
@@ -236,6 +247,36 @@ async function writeBank(app, quizPath, arr) {
   const p = bankPath(quizPath); const dir = p.slice(0, p.lastIndexOf('/'));
   if (!(await app.vault.adapter.exists(dir))) await app.vault.adapter.mkdir(dir);
   await app.vault.adapter.write(p, JSON.stringify(arr, null, 1));
+}
+async function readRubrics(app, quizPath) {
+  try { return JSON.parse(await app.vault.adapter.read(rubricPath(quizPath))) || {}; } catch (_) { return {}; }
+}
+async function writeRubrics(app, quizPath, obj) {
+  const p = rubricPath(quizPath); const dir = p.slice(0, p.lastIndexOf('/'));
+  if (!(await app.vault.adapter.exists(dir))) await app.vault.adapter.mkdir(dir);
+  await app.vault.adapter.write(p, JSON.stringify(obj, null, 1));
+}
+const RUBRIC_RE = /\n*(?:>\s*)?【得分点】[^\n]*\n([\s\S]*?)(?:\n(?:>\s*)?【\/得分点】[^\n]*|(?=\n\*\*我的回答)|\s*$)/g;
+function extractRubric(qText, fallbackNo) {
+  const raw = String(qText || '');
+  const hm = raw.match(/^## 第\s*(\d+)\s*题/m);
+  const qno = hm ? String(Number(hm[1])) : String(fallbackNo || '');
+  const found = [];
+  const clean = raw.replace(RUBRIC_RE, (_, inner) => {
+    const txt = String(inner || '').split('\n').map((l) => l.replace(/^\s*>\s?/, '').trim()).filter(Boolean).join('\n');
+    if (txt) found.push(txt);
+    return '\n';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  return { clean, qno, rubric: found.join('\n').trim() };
+}
+function sliceQuestion(content, qno) {
+  const text = String(content || '').replace(/\r/g, '');
+  const heads = [...text.matchAll(/^## 第\s*(\d+)\s*题.*$/gm)];
+  const idx = heads.findIndex((h) => String(Number(h[1])) === String(Number(qno)));
+  if (idx === -1) return '';
+  const start = heads[idx].index;
+  const end = idx + 1 < heads.length ? heads[idx + 1].index : text.length;
+  return text.slice(start, end).split(/^## 测验总结/m)[0].replace(/\n---\s*$/, '').trim();
 }
 
 function toWslPath(winPath) {
@@ -772,10 +813,16 @@ async function addD14Column(app, projectDir) {
 async function settleQuiz(app, ctx, file, aiBody) {
   const rel = (p) => (ctx.projectDir ? `${ctx.projectDir}/${p}` : p);
   const fm = (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
-  const content = await app.vault.read(file);
+  const content = await readLatest(app, file);
   const results = parseQuizResults(content);
   const sc = scoreOf(results);
   const end = parseEndSections(aiBody);
+  // 硬限额：每道非 ✅ 的题最多记 1 条概念级薄弱点与 1 张卡片；全 ✅ 时新增为 0
+  if (results.length) {
+    const cap = results.filter((r) => r.judge !== '✅').length;
+    end.weak = end.weak.slice(0, cap);
+    end.cards = end.cards.slice(0, cap);
+  }
   const kind = fm.kind === '复习' ? '复习' : '读后';
   const quizLink = file.path.replace(/\.md$/, '');
   const chapter = String(fm.chapter || '').replace(/^"?\[\[|\]\]"?$/g, '').split('|')[0];
@@ -814,11 +861,13 @@ async function settleQuiz(app, ctx, file, aiBody) {
     kind === '读后' && changed.length ? `- **复习日期**：${addDays(today, 1)}、${addDays(today, 3)}、${addDays(today, 7)}、${addDays(today, 14)}（已写进进度表）` : null,
   ].filter((x) => x !== null).join('\n');
   await appendToFile(app, file, `\n\n${summary}\n`);
+  await flushEditors(app, file);
   await app.fileManager.processFrontMatter(file, (f) => { f.status = '已完成'; f.score = sc.text; f.settled = today; });
   await app.vault.adapter.remove(bankPath(file.path)).catch(() => {});
+  await app.vault.adapter.remove(rubricPath(file.path)).catch(() => {});
   await appendLearningLog(app, ctx.projectDir, `${today} · ${kind}测验完成：[[${quizLink}]] 得分 ${sc.text}${end.weak.length ? `，新薄弱点 ${end.weak.length} 个` : ''}${end.cards.length ? `，待审卡片 ${end.cards.length} 张` : ''}（脚本结算）`);
   await updateCalibration(app, ctx.projectDir).catch(() => {});
-  return sc;
+  return { ...sc, newCards: end.cards.length };
 }
 
 // ---------- 🩺 体检：发现「静默错误」并由脚本修好（v3.6） ----------
@@ -1700,7 +1749,12 @@ status: 读前
 
 const QUESTION_FORMAT = `## 第 N 题
 > [!question] 题型：（概念解释 / 举例 / 应用 / 辨析 / 命令 / 排障场景，选一个）
-> 题目内容（可以多行，每行以 > 开头）
+> 题目内容（每题只聚焦 1 个核心考点，最多不超过 2 个小问；每行以 > 开头）
+
+【得分点】
+- 核心得分点 1（写明判定通过的核心概念或关键命令要素，最多 2～3 条）
+- 核心得分点 2（只写题干直接问到的必答点，未直接问到的扩展背景严禁放进得分点）
+【/得分点】
 
 **我的回答：**`;
 
@@ -1723,8 +1777,11 @@ function header(action, ctx) {
 
 const bankFormat = (n, first) => `${first}然后输出全部 ${n} 道题（第 1 题到第 ${n} 题），每道题前面单独一行写分隔符 ===第N题===（N 是题号），每道题严格用这个格式：
 ${QUESTION_FORMAT}
-题目会一道一道展示给我，所以题目之间不要互相泄露答案；后面的题可以比前面的难一点。
-一道题里有几个小问时，每个小问单独一行，写成 \`> 1. ……？\`、\`> 2. ……？\`（以问号结尾）；要我写命令的小问，在那一小问里写明「……的命令？」（脚本会在这个小问的序号下面放代码块），不要在题干里笼统地说「写出命令」；整道题只要一条命令、没有小问时，题型写「命令」。「**我的回答：**」后面什么都不要写，脚本会按题目自动放上作答模板。`;
+硬性出题约束：
+1. 一题一考点：每道题最多只能有 1～2 个小问，严禁在一道题里塞 3～4 个连环小问搞连坐扣分。
+2. 预设得分点：每道题必须在「**我的回答：**」上方写出【得分点】…【/得分点】（2～3 条），脚本会自动把它剥离存进隐藏评分库，不会展示给我。得分点必须严格对应题干直接提问的内容，大白话意思答对即算命中。
+3. 题目会一道一道展示给我，题目之间不要互相泄露答案；后面的题可以比前面的难一点。
+4. 有 2 个小问时，每个小问单独一行写成 \`> 1. ……？\`、\`> 2. ……？\`（以问号结尾）；要我写命令的小问写明「……的命令？」（脚本会自动放代码块）；整道题只要一条命令时题型写「命令」。「**我的回答：**」后面什么都不要写。`;
 
 const ACTIONS = {
   today: (ctx) => header('今日学习', ctx) + `我今天的状态：${ctx.state}
@@ -1820,28 +1877,36 @@ STOP: 请先在「我的总结」里自己写 5 行左右，再提交
 5. 在「测验记录」一节追加一行：- ${ctx.today} 读后测验：[[${ctx.quizPath.replace(/\.md$/, '')}]]（进行中）
 6. 把第 3 步读过的问答的 reviewed 改成 true。
 7. 设计 ${S.quizQuestions} 道测验题，优先考：总结里的错误和遗漏、我划线提问过的点、读前问题${ctx.kindHint}。技能模式优先用 项目/任务书.md 里的真实场景（例如项目里这个配置为什么这样改）。
-   - 出题前先在心里列一遍「要考的知识点 → 讲义里讲它的那一节」，核对不到对应讲解的知识点**不许出题**：要么删掉，要么先在这次输出里补讲并标注，下次再考。
-   - 认知层次递进：先考回忆/理解，再考应用，最后考排障；一道题只考一个层次的主问题，不把几个没讲过的知识点混进一道题。
-   - 题型混合。
+   - 出题前先核对「要考的知识点 → 讲义里讲它的那一节」，讲义没讲透或只属于查手册级的冷门参数**不许闭卷出题**。
+   - 认知层次递进：先考核心机制理解，再考高频应用/命令，最后考真实场景排障；**每题只考 1 个主考点（最多 1～2 个小问），严禁一道题塞 3～4 个小问**。
+   - 每题必须附带 2～3 条明确的【得分点】，只覆盖题干直接提问的核心点。
 输出：${bankFormat(S.quizQuestions, '先用 1～3 句话概括总结的检查结论（以 > [!summary] 总结检查 开头的提示框，并提示我详细反馈在笔记「AI 反馈」里）。')}`,
 
   recall: (ctx) => header('今日复习', ctx) + `复习测验文件由脚本创建，路径是：${ctx.quizPath}
 步骤：
 1. 这次只复习下面这些（脚本按「最早到期的先做」挑好了，每次最多 ${ctx.reviewCap} 项；其余到期的留到下一次，不要放进这次）：
 ${ctx.dueToday.map((d) => `   - [[${d.link}]]（${d.which}，计划日期 ${d.date}${d.date < ctx.today ? `，已过期 ${daysBetween(d.date, ctx.today)} 天` : ''}）`).join('\n')}
-2. 设计复习题。每个到期${ctx.unit}先有一道「不看书，用自己的话说出本${ctx.unit} 3 个要点」，再加 1～2 道题，优先考它的「待巩固」薄弱点（标了「高把握错误」的最优先）${ctx.kindHint}。多个${ctx.unit}的题交错排列，不要一个${ctx.unit}考完再考下一个。
-   **出题前先读 测验/ 里这些${ctx.unit}以前的测验和复习文件**，同一个知识点换角度出变式题（换场景、换数据、反过来问、改成应用或排障），不要重复或只改几个字。
+2. 设计复习题。每个到期${ctx.unit}出 1～2 道聚焦题（每次复习总题数控制在 6 题以内），优先考它的「待巩固」薄弱点（标了「高把握错误」的最优先）和本${ctx.unit}最核心的机制/高频用法${ctx.kindHint}；每题最多 1～2 个小问，不要出笼统的「一次默写 3 个要点并各配命令」这种大拼盘题。多个${ctx.unit}的题交错排列。
+   **出题前先读 测验/ 里这些${ctx.unit}以前的测验和复习文件**，同一个知识点换角度出变式题（换场景、换数据、反过来问、改成应用或排障），不要重复原题。
 输出：${bankFormat('N', `先写一个提示框：
 > [!info] 本次复习：[[到期${ctx.unit}1完整路径]]、[[...]]
 > 计划：共 N 题。${ctx.dueList.includes('… 顺延') ? '还有到期复习顺延到下一次（每次最多 ' + ctx.reviewCap + ' 项，最早到期的先做）。' : ''}
 `)}`,
 
-  grade: (ctx) => header('批改', ctx) + `我正在测验文件 ${ctx.filePath} 里答题，下面是这个文件的全部内容。不要修改这个测验文件，你的输出会被脚本放到第 ${ctx.qno} 题我的回答下面。
+  grade: (ctx) => header('批改', ctx) + `${ctx.kind === '费曼' ? '' : `【当前待批改单题切片（第 ${ctx.qno} 题）——请只针对这一题判分，严禁把其他题的回答或把握度串到本题】
+"""
+${ctx.questionSlice || '（见下方全文最后一题）'}
+"""
+- 本题我的自评把握度：${ctx.confidence ? `${ctx.confidence}/5` : '未标注'}（以这里脚本传入的值为唯一依据，不要从其他题推断）
+- 本题预设【得分点】（判分的唯一标尺）：
+${ctx.rubric ? ctx.rubric : '（无单独得分点文件：请仅按题干直接提问的 1～2 个核心要点判分，题干未直接问到的延伸背景绝不扣分）'}
+
+`}测验文件 ${ctx.filePath} 完整上文参考（不要修改这个测验文件，你的输出会被脚本放到第 ${ctx.qno} 题我的回答下面）：
 """
 ${ctx.content}
 """
 
-${ctx.kind === '费曼' ? ACTIONS_FEYNMAN(ctx) : `请批改第 ${ctx.qno} 题最后一次「**我的回答…**」下面的内容。「把握：x/5」是我对这次回答的自评，已经由脚本记录：不要在题目里要求我标把握，也不要说我没标。回答可能带着脚本生成的模板：1. 2. 等序号对应题目里的同号小问，序号下面的代码块是那一小问的命令，「说明：」后面是解释；「命令：」代码块是题干要的命令；代码块、序号或「说明：」后面空着，表示那一项没答。
+${ctx.kind === '费曼' ? ACTIONS_FEYNMAN(ctx) : `请批改第 ${ctx.qno} 题最后一次「**我的回答…**」下面的内容。回答可能带着脚本生成的模板：1. 2. 等序号对应题目里的同号小问，序号下面的代码块是那一小问的命令，「说明：」后面是解释；「命令：」代码块是题干要的命令；空着表示没答。
 ${ctx.answerKind === 'stuck' && ctx.stuckParts && ctx.stuckParts.length ? `第 ${ctx.stuckParts.join('、')} 小问我只写了「?」「不会」「卡住了」之类，其他小问写了回答。这次先不判对错，也不要用 success / warning / failure 提示框：
 - 用 \`> [!tip] 💡 提示\` 提示框，对卡住的小问各给一句方向性提示（不给答案，我还没写思路的，先请我写出现在的想法）；
 - 对已经写了的小问，只用一句话说「方向对 / 有问题，再想想 X」，不给答案；
@@ -1849,8 +1914,13 @@ ${ctx.answerKind === 'stuck' && ctx.stuckParts && ctx.stuckParts.length ? `第 $
 - 还没写任何思路 → 请我先写出现在的思路（哪怕不完整），给一句方向性的引导；
 - 已经写了思路 → 给下一级提示（第一次给方向，第二次给关键步骤）；
 - 只有我明确写「看答案」时才给完整答案（这道题判为 ❌）。
-输出最后单独一行写：**我的回答（补充）：**` : ctx.answerKind === 'end' ? '我写了「结束」，要提前结束测验：不再批改，直接按下面的「结束时」处理。' : `用 \`> [!success] ✅ 正确\`、\`> [!warning] ⚠️ 部分正确\` 或 \`> [!failure] ❌ 不正确\` 提示框给反馈：指出对的地方和问题，简短、具体、鼓励但不放水；把握 ≥4 却答错时，在反馈里点明「高把握错误」。
-反馈要指出我的推理错在哪一环，并区分：事实错误 / 概念混淆 / 因果推理错误 / 前提遗漏 / 知识迁移错误；解释为什么错、正确的思考路径是什么；我的回答若有合理但不同的解释，先说明它的成立条件，不要机械判错。
+输出最后单独一行写：**我的回答（补充）：**` : ctx.answerKind === 'end' ? '我写了「结束」，要提前结束测验：不再批改，直接按下面的「结束时」处理。' : `严格对照上方【得分点】输出判定提示框：
+- **全部得分点核心意思答对**（允许用自己的大白话同义表达，命令可执行且语义等价）→ **必须判 \`> [!success] ✅ 正确\`**；禁止因为没主动展开题干未问的延伸机制而降为 ⚠️！
+- **命中部分得分点，或命令主体选对但漏了影响执行的关键参数** → 判 \`> [!warning] ⚠️ 部分正确\`；
+- **核心得分点答错、因果相反或命令完全不可用** → 判 \`> [!failure] ❌ 不正确\`（只有本题自评把握 ≥4 且判 ❌ 时，才点明「高把握错误」）。
+反馈格式与字数硬约束（整题反馈控制在 **150～250 字** 以内，简明直接，禁止写长篇大论）：
+1. 直接指出哪些得分点答对了、哪一环出错或遗漏（标注错误类型：事实错误 / 概念混淆 / 因果推理错误 / 前提遗漏 / 知识迁移错误，并给出一句正确写法/思考路径）；我若有合理的不同解释，先说明成立条件，不机械判错。
+2. 得分点之外若有一句值得提醒的延伸细节，单独放在提示框最后一行 \`> 💡 补充：……\`，**绝不影响判定档位**。
 ${ctx.hasNext ? '下一题脚本已经展示给我了，测验还没结束：你只输出这道题的反馈，不要出新题，不要写「测验总结」，不要修改任何文件，也不要输出 STATUS 行。' : `题库里已经没有预先出好的题了：
 - 如果这次测验已答题数还不够（读后测验约 ${S.quizQuestions} 题；复习按文件开头的计划），在反馈后空一行，再出一道新题，格式：
 ${QUESTION_FORMAT}
@@ -1858,14 +1928,17 @@ ${QUESTION_FORMAT}
 - 否则在反馈后按下面的「结束时」处理。`}`}
 ${ctx.hasNext || ctx.kind === '费曼' || ctx.answerKind === 'stuck' ? (ctx.answerKind === 'stuck' && ctx.kind !== '费曼' ? '\n这道题还没答完（我只是要提示），测验没有结束：不要写「测验总结」，不要出新题，也不要输出 STATUS 行。' : '') : `
 结束时（只输出，不要修改任何文件；得分、复习日期、进度表、章节笔记、卡片文件都由脚本根据每题的判定自动写入，你不要写得分和日期）：
+【进度.md 现有的待巩固薄弱点（请先逐条对照，用于语义去重与核销）】
+${ctx.existingWeakText || '（当前没有待巩固薄弱点）'}
+
 在这道题的反馈后面单独输出下面这几段（小标题一字不改，每条一行，以 - 开头；没有就写「- 无」）：
 ## 测验总结
 ### 暴露的薄弱点
-- 这次答错、部分正确或高把握错误暴露的问题，每条写成一个具体的知识点（高把握错误在末尾标「（高把握错误）」）
+- 只针对本次判为 ❌ 或 ⚠️ 的题提炼，**每道非 ✅ 题最多 1 条**；必须写成**概念/机制级规律**（例如「sudoers.d 片段语法错误同样会导致全局 sudo 锁死」），严禁写「第 2 题没写出某某词」；**凡与上方【现有的待巩固薄弱点】属于同一知识点的，严禁重复输出**（全部答 ✅ 或均已存在时写「- 无」；高把握且判 ❌ 的末尾标「（高把握错误）」）
 ### 已巩固
-- 进度.md「薄弱点」表里状态是「待巩固」、这次答对了的知识点：照抄表里「知识点」那一格的开头 20 个字以上
+- 上方【现有的待巩固薄弱点】中，本次测验已经真正答对掌握的条目：原样照抄该条开头的 20 个字以上（没有就写「- 无」）
 ### 卡片草稿
-- 为每个薄弱点写一张：问题::答案（问题只问一个点、答案一句话说完，不能换行，不要加标签）
+- 只为上面「暴露的薄弱点」里**本次新增**的每一条各写 1 张：问题::答案（问题只问一个点、答案一句话说完，不能换行，不要加标签；暴露的薄弱点为「- 无」时这里也写「- 无」）
 最后一行单独写：STATUS: 已完成`}`}`,
 
   sync: (ctx) => header('同步提问', ctx) + `步骤：
@@ -2306,11 +2379,12 @@ async function pickConfidence(tp, qno) {
 }
 
 async function prepareSubmit(tp, app, Notice, file) {
-  let content = await app.vault.read(file);
+  let content = await readLatest(app, file);
   const fixed = ensureAnswerMark(content);
   if (fixed !== content.trimEnd()) {      // 最后一题缺「我的回答」：先补上，再按这一题提交
+    await flushEditors(app, file);
     await app.vault.process(file, (c) => ensureAnswerMark(c) + '\n');
-    content = await app.vault.read(file);
+    content = await readLatest(app, file);
   }
   const marks = [...content.matchAll(ANSWER_RE)];
   const last = marks[marks.length - 1];
@@ -2366,9 +2440,20 @@ async function gradeQuestion(app, Notice, ctx, file, ph) {
   try { return await gradeQuestionInner(app, Notice, ctx, file, ph); } finally { grading().delete(key); }
 }
 async function gradeQuestionInner(app, Notice, ctx, file, ph) {
-  ctx.content = await app.vault.read(file);
+  ctx.content = await readLatest(app, file);
   const cwd = path.join(app.vault.adapter.getBasePath(), ctx.projectDir);
   const feynman = ctx.kind === '费曼';
+  if (!feynman) {
+    ctx.questionSlice = sliceQuestion(ctx.content, ctx.qno);
+    const rubrics = await readRubrics(app, file.path);
+    ctx.rubric = rubrics[String(Number(ctx.qno))] || rubrics[String(ctx.qno)] || '';
+    if (!ctx.hasNext) {
+      const rel = (p) => (ctx.projectDir ? `${ctx.projectDir}/${p}` : p);
+      const progText = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+      const weakList = parseWeakPoints(progText);
+      ctx.existingWeakText = weakList.length ? weakList.map((w) => `- ${w}`).join('\n') : '（当前没有待巩固薄弱点）';
+    }
+  }
   let out;
   const started = Date.now();
   try {
@@ -2383,11 +2468,24 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
     return;
   }
   if (feynman) await fixChangedTables(app, ctx, started);
-  const { ctl, body } = parseOutput(out);
+  const parsed = parseOutput(out);
+  const ctl = parsed.ctl;
+  let body = parsed.body;
   const finished = ctl.STATUS && ctl.STATUS.includes('完成');
+  // 动态追加新题时，同样剥离并保存【得分点】
+  if (!feynman && !finished && /【得分点】/.test(body)) {
+    const ex = extractRubric(body, Number(ctx.qno) + 1);
+    body = ex.clean;
+    if (ex.qno && ex.rubric) {
+      const rubrics = await readRubrics(app, file.path);
+      rubrics[ex.qno] = ex.rubric;
+      await writeRubrics(app, file.path, rubrics).catch(() => {});
+    }
+  }
   const end = feynman ? null : parseEndSections(body);
   // 结束时 AI 输出的「测验总结 / 薄弱点 / 卡片」不直接放进文件，由脚本整理后写入
   await replaceOrAppend(app, file, ph, withTemplate(feynman || !finished ? body : end.feedback || (ctx.answerKind === 'end' ? '> [!info] 测验提前结束' : '（这一题没有单独的反馈）'), ctx.stuckParts));
+  await flushEditors(app, file);
   if (!feynman && ctx.answerKind === 'normal') {
     const j = judgeOf(body);
     const t = window.moment ? window.moment().format('YYYY-MM-DD HH:mm') : ctx.today;
@@ -2408,7 +2506,8 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
     let sc = null;
     try { sc = await settleQuiz(app, ctx, file, body); }
     catch (e) { await logIssue(app, ctx, '测验结算', e, '测验内容都在，稍后用「🩺 体检」重新结算'); }
-    new Notice(sc ? `🎉 测验完成！得分 ${sc.text}，复习日期已排好。${end.cards.length ? `有 ${end.cards.length} 张新卡片，按「▶ 继续学习」审一下` : ''}` : '⚠️ 测验结算出了点问题，已记进待修清单', 10000);
+    const nCards = sc && typeof sc.newCards === 'number' ? sc.newCards : end.cards.length;
+    new Notice(sc ? `🎉 测验完成！得分 ${sc.text}，复习日期已排好。${nCards ? `有 ${nCards} 张新卡片，按「▶ 继续学习」审一下` : ''}` : '⚠️ 测验结算出了点问题，已记进待修清单', 10000);
     await log(app, ctx, '测验完成', `[[${file.path.replace(/\.md$/, '')}]]${sc ? ` 得分 ${sc.text}` : ''}`);
   } else new Notice(`✅ 第 ${ctx.qno} 题已批改`, 4000);
 }
@@ -2477,9 +2576,15 @@ async function runAction(app, Notice, tp, action, ctx, file) {
   if (action === 'review' || action === 'recall') {
     const kind = action === 'review' ? '读后' : '复习';
     const parts = body.split(SPLIT_RE).map((s) => s.trim()).filter(Boolean);
-    let intro = '', questions = parts;
-    if (parts.length && !/^## 第/.test(parts[0])) { intro = parts[0]; questions = parts.slice(1); }
-    if (!questions.length) { questions = [intro]; intro = ''; }   // 没按格式分隔：整段当作第 1 题
+    let intro = '', rawQuestions = parts;
+    if (parts.length && !/^## 第/.test(parts[0])) { intro = parts[0]; rawQuestions = parts.slice(1); }
+    if (!rawQuestions.length) { rawQuestions = [intro]; intro = ''; }   // 没按格式分隔：整段当作第 1 题
+    const rubrics = {};
+    const questions = rawQuestions.map((q, idx) => {
+      const ex = extractRubric(q, idx + 1);
+      if (ex.qno && ex.rubric) rubrics[ex.qno] = ex.rubric;
+      return ex.clean;
+    });
     const folder = rel('测验');
     if (!app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
     const fmLines = ['---', 'type: 测验', `kind: ${kind}`];
@@ -2491,6 +2596,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
       '> 卡住了就写「卡住了」+ 你现在的思路；想看答案写「看答案」；想提前结束写「结束」。'];
     const quiz = await app.vault.create(ctx.quizPath, [...fmLines, ...guide, '', intro, intro ? '' : null, withTemplate(questions[0]), '', ''].filter((x) => x !== null).join('\n'));
     await writeBank(app, ctx.quizPath, questions.slice(1));
+    if (Object.keys(rubrics).length) await writeRubrics(app, ctx.quizPath, rubrics);
     await app.workspace.getLeaf(true).openFile(quiz);
     new Notice(`📝 ${kind}测验已开始（共 ${questions.length} 题）`, 5000);
     await log(app, ctx, LABELS[action], `[[${ctx.quizPath.replace(/\.md$/, '')}]]`);
