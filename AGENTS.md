@@ -23,13 +23,13 @@ Obsidian 里用 AI 学习的那套「软件」。和笔记库**是两个仓库**
 | `update.ps1` / `更新.cmd` | 先 `git pull`，再自动安装 |
 | `VERSION` / `CHANGELOG.md` | 版本号与更新记录 |
 
-## 四个 AI 后端
+## 五个 AI 后端
 
-`lib_ai.js` 的 `BACKENDS`：`claude`（Claude Code）、`codex`（Codex CLI）、`deepseek`（Claude Code 程序 + DeepSeek 的 Anthropic 兼容接口）、`dsh`（DeepSeek Harness 的 `dsh headless` 单次任务模式）。
+`lib_ai.js` 的 `BACKENDS`：`claude`（Claude Code）、`codex`（Codex CLI）、`deepseek`（Claude Code 程序 + DeepSeek 的 Anthropic 兼容接口）、`dsh`（DeepSeek Harness 的 `dsh headless` 单次任务模式）、`agy`（Antigravity CLI，支持 Gemini 4 Neon 等模型）。
 
 共同点：都是 **spawn 一个 CLI，提示词从标准输入进去，标准输出拿回来**。所以换后端不改笔记格式，可以随时来回切。
 
-- 后台调用一律一次性、不交互：Claude Code 用 `-p`，DSH 用 `headless ... -`（`-` 表示任务读 stdin），Codex 用 `exec -`。
+- 后台调用一律一次性、不交互：Claude Code 用 `-p`，DSH 用 `headless ... -`（`-` 表示任务读 stdin），Codex 用 `exec -`，AGY 用 `--input-format stream-json --output-format stream-json --disable-slash-commands`（通过 stdin 传单条 NDJSON `user` 消息，从 stdout 解析 `result` 事件）。
 - dsh 后端必须带 `--approval-policy never`，否则无人值守时会停在确认上；权限用 `--permission-mode workspace-write`（要改笔记）/ `read-only`（只读任务）。它读 `DEEPSEEK_API_KEY` 环境变量，不读桌面端的账号登录。
 - 后台调用固定用默认输出风格：用户在终端里设的「讲解型」会往输出里加 `★ Insight` 块，写进笔记会打乱格式（`cleanOutput` 会再兜底剥一次）。
 - 额度用完 / 限流要从 stderr+stdout 认出来，给明确提示，不能当成普通回答写进笔记（`quotaError`）。

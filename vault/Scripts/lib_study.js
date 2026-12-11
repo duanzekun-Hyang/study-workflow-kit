@@ -4,7 +4,7 @@
  * 每一步都依赖前一步：开始之前先做「前置检查」，必须的条件没满足就拦下（🛑），建议的条件没满足就提醒（⚠️）。
  * 练习环境（在哪台机器、怎么登录、用什么 shell、怎么验收）记在每个项目的「准备.md」里，脚本和 AI 都从那里读，不写死。
  * 菜单会根据当前打开的笔记，把最可能要做的操作排在第一位。
- * AI（Claude / Codex / DeepSeek / DSH，在「学习设置.md」里切换）在后台运行，只能修改当前学习项目文件夹里的文件。
+ * AI（Claude / Codex / DeepSeek / DSH / Antigravity，在「学习设置.md」里切换）在后台运行，只能修改当前学习项目文件夹里的文件。
  */
 const { execFile, spawn } = require('child_process');
 const path = require('path');
@@ -69,7 +69,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.10.21';
+const VERSION = 'v3.11.0';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -1512,7 +1512,7 @@ function buildClaudeMdFromAbout({ name, skill, about, projectDir }) {
   const P = projectDir;
   return `# 学习项目：${name}
 
-> 本文件是这个学习项目的说明书（学习工作流 ${VERSION}）。AI 助手（Claude Code / Codex / DeepSeek / DeepSeek Harness 等）每次在本文件夹运行时都会先读它。
+> 本文件是这个学习项目的说明书（学习工作流 ${VERSION}）。AI 助手（Claude Code / Codex / DeepSeek / DeepSeek Harness / Antigravity 等）每次在本文件夹运行时都会先读它。
 
 ${about.trim()}
 
@@ -2479,7 +2479,7 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
   try {
     if (feynman) snapshot(app);
     // 普通测验的批改只读：结算（得分、日期、进度表、卡片）由脚本做，AI 不再改文件
-    out = await runClaude(ACTIONS.grade(ctx), cwd, { edit: feynman, minutes: 5, model: S.gradeModel });
+    out = await runClaude(ACTIONS.grade(ctx), cwd, { edit: feynman, minutes: 5, model: S.gradeModel, progressTitle: `${S.ai} · 批改第 ${ctx.qno} 题` });
   } catch (e) {
     const quota = e && e.code === 'QUOTA';
     await replaceOrAppend(app, file, ph, `> [!warning] 第 ${ctx.qno} 题这次没批改上（${quota ? 'AI 额度用完了' : '工具问题，已记进待修清单'}）\n> 不影响继续答题：${ctx.hasNext ? '直接答下一题' : '先做别的'}。之后按 Ctrl+Shift+S，菜单最上面会出现「🩺」，选它重新批改这一题。`);
@@ -2540,15 +2540,15 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     const f = app.vault.getAbstractFileByPath(ctx.projectDir && p.startsWith(ctx.projectDir + '/') ? p : rel(p));
     if (f) await app.workspace.getLeaf(true).openFile(f);
   };
-  const waitNotice = new Notice(`⏳ ${S.ai} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
+  const waitNotice = S.backend === 'agy' ? null : new Notice(`⏳ ${S.ai} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
   const readOnly = action === 'today' || action === 'map' || action === 'resume';
   let out;
   const started = Date.now();
   try {
     if (!readOnly) snapshot(app);
-    out = await runClaude(ACTIONS[action](ctx), cwd, { edit: !readOnly, minutes: 12 });
+    out = await runClaude(ACTIONS[action](ctx), cwd, { edit: !readOnly, minutes: 25, progressTitle: `${S.ai} · ${LABELS[action]}` });
   } catch (e) {
-    waitNotice.hide();
+    if (waitNotice) waitNotice.hide();
     const fb = FALLBACK[action] ? FALLBACK[action](ctx) : '稍后再试一次';
     if (e && e.code === 'QUOTA') new Notice(`⏸ ${e.message}\n\n先这样继续：${fb}`, 20000);
     else {
@@ -2559,7 +2559,7 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     if (action === 'next' || action === 'resume' || action === 'today') { const f = app.vault.getAbstractFileByPath(rel(ctx.skill ? '路线图.md' : '进度.md')); if (f) await app.workspace.getLeaf(true).openFile(f); }
     return;
   }
-  waitNotice.hide();
+  if (waitNotice) waitNotice.hide();
   if (!readOnly) await fixChangedTables(app, ctx, started);
   const { ctl, body } = parseOutput(out);
 

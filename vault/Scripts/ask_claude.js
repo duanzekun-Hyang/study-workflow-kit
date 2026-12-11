@@ -29,12 +29,15 @@ const PROJECT_MARK = 'CLAUDE.md';
 const PLACEHOLDER = '⏳ AI 正在回答，请稍候……（完成后这里会自动替换成回答）';
 
 const MODES = [
+  { label: '✍️ 我这样理解对吗…', name: '理解校验', ask: null,
+    promptTip: '用你自己的话说说你对这段的理解（猜错也没关系，支持多行）',
+    wrap: (u) => `我对这段内容的理解是：\n「${u}」\n\n请不要把整段讲义重新背诵一遍，只针对我的理解简明回复（200 字以内）：\n1. 我哪部分理解抓对了；\n2. 哪一环理解偏了、反了或漏了关键成立条件（用一句大白话或小反例直接点破）；\n3. 用一句话给出修正后的准确结论。` },
+  { label: '💡 通俗解释这段话', name: '通俗解释',
+    ask: '请用通俗易懂的方式解释这段内容，可以用一个生活中的类比；最后用一句话概括要点。' },
   { label: '🧩 我缺哪些前置知识？', name: '前置知识',
     ask: '这段我看不懂。先不要直接解释它，请指出理解它需要哪些前置知识、我最可能缺的是哪一块，每项用一两句话说明，最后给我一个自查小问题（不给答案）。' },
   { label: '📝 给我一个完整例题', name: '例题示范',
     ask: '请围绕这段内容给一个完整的例题示范：题目（或操作场景）、逐步过程、每一步的理由；最后给一道类似的练习题（不给答案）。' },
-  { label: '💡 通俗解释这段话', name: '通俗解释',
-    ask: '请用通俗易懂的方式解释这段内容，可以用一个生活中的类比；最后用一句话概括要点。' },
   { label: '❓ 自由提问…', name: '自由提问', ask: null },
 ];
 
@@ -70,6 +73,23 @@ function inInlineCode(editor) {
   return /`/.test(after);
 }
 
+// 选区末尾落在围栏行（``` / ~~~）或表格行上，或者选区自己把围栏打开了没关：
+// 这时直接拼「空格 + [[链接]]」会把链接粘进围栏行——闭合围栏后面跟了文字就不再算围栏，
+// 后面的行被吃进代码块（mermaid 报 Parse error）；表格行则是链接别名里的 | 被当成列分隔符。
+function fenceLines(selection) {
+  return selection.split('\n').filter((l) => /^\s*(```|~~~)/.test(l)).length;
+}
+function tailNeedsOwnLine(selection) {
+  const lines = selection.replace(/\s+$/, '').split('\n');
+  const last = lines[lines.length - 1];
+  if (/^\s*(```|~~~)/.test(last)) return true;
+  if (/^\s*\|/.test(last)) return true;
+  return fenceLines(selection) % 2 === 1;
+}
+function linkLine(filePath) {
+  return `> 划线提问：[[${filePath}|❓]]`;
+}
+
 function pickContext(content, selection, radius = 2500) {
   const i = content.indexOf(selection);
   if (i === -1) return content.slice(0, radius * 2);
@@ -87,7 +107,7 @@ function safeName(text) {
 }
 
 function runClaude(prompt, cwd, S) {
-  return S.AI.run(S, prompt, cwd, { edit: false, minutes: TIMEOUT_MINUTES, model: S.askModel });
+  return S.AI.run(S, prompt, cwd, { edit: false, minutes: TIMEOUT_MINUTES, model: S.askModel, progressTitle: `${S.AI.label(S)} · 划线提问` });
 }
 
 // 阅读视图里没有编辑器，直接写源文件：先尝试把选中文字替换成「原文 + ❓链接」，
@@ -100,7 +120,9 @@ async function markInSource(app, sourceFile, selection, filePath) {
     const i = c.indexOf(selection);
     if (i === -1) return c;
     replaced = true;
-    return c.slice(0, i) + selection + ' ' + link + c.slice(i + selection.length);
+    const glued = `${selection} ${link}`;
+    const own = `${selection.replace(/\s+$/, '')}\n\n${linkLine(filePath)}`;
+    return c.slice(0, i) + (tailNeedsOwnLine(selection) ? own : glued) + c.slice(i + selection.length);
   });
   if (replaced) return 'inline';
   await app.vault.process(sourceFile, (c) => c.trimEnd() + `\n\n> 划线提问：${selection.replace(/\n/g, ' ')} ${link}\n`);
@@ -132,9 +154,9 @@ async function ask_claude(tp) {
   const mode = MODES[idx];
   let question = mode.ask;
   if (!question) {
-    const input = await tp.system.prompt('想问什么？', '');
+    const input = await tp.system.prompt(mode.promptTip || '想问什么？', '', false, true);
     if (input === null || input === undefined || !input.trim()) return selection;
-    question = input.trim();
+    question = mode.wrap ? mode.wrap(input.trim()) : input.trim();
   }
 
   let S;
@@ -229,6 +251,15 @@ async function ask_claude(tp) {
   if (editor && from && /^\s*\|/.test(editor.getLine(from.line))) {
     // 表格单元格里不要用 | 别名，否则会被当成列分隔符；保留原文并转义 |
     return `${lead}${core.replace(/\|/g, '\\|')} [[${filePath}]]${trail}`;
+  }
+  if (tailNeedsOwnLine(selection)) {
+    if (fenceLines(selection) % 2 === 1 && editor && from && !inFence(editor)) {
+      // 围栏在选区里没闭合：链接放进选区仍是代码内容，只能插到围栏结束之后
+      const end = fenceEndLine(editor, from.line);
+      editor.replaceRange(`\n\n${linkLine(filePath)}`, { line: end, ch: editor.getLine(end).length });
+      return selection;
+    }
+    return `${selection.replace(/\s+$/, '')}\n\n${linkLine(filePath)}`;
   }
   return `${selection} [[${filePath}|❓]]`;
 }

@@ -49,6 +49,13 @@ $Ignore = Join-Path $Vault '.gitignore'
 if (Test-Path -LiteralPath $Ignore) { Write-Host '  - .gitignore 已存在，保留你的版本' }
 else { Copy-Item -LiteralPath (Join-Path $Src '.gitignore') -Destination $Ignore; Write-Host '  ✓ .gitignore' }
 
+# 若库里已安装 study-panel 插件，同步更新插件代码（不动 data.json 里的阅读进度记录）
+$PluginDst = Join-Path $Vault '.obsidian\plugins\study-panel'
+if (Test-Path -LiteralPath $PluginDst) {
+  Copy-Folder (Join-Path $Src '插件\study-panel') $PluginDst
+  Write-Host '  ✓ 插件 study-panel（重载 Obsidian 或开关一次插件生效）'
+}
+
 # Claude Code 的 /study-book 技能（Claude 和 DeepSeek 后端在终端里可用；Codex 用「学习工作流指令/导入书籍.md」）
 $Skill = Join-Path $env:USERPROFILE '.claude\skills\study-book'
 Copy-Folder (Join-Path $Root 'claude\skills\study-book') $Skill

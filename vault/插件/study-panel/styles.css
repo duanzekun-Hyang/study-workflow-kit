@@ -1,0 +1,268 @@
+/* study-panel: 吸顶章节定位条 + 下拉目录 + 侧边栏导航样式 */
+
+.study-nav-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 14px;
+  min-height: 32px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-small, 13px);
+  color: var(--text-normal);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+
+.study-nav-bar:hover {
+  background: var(--background-modifier-hover);
+}
+
+.study-nav-bar.is-hidden {
+  display: none;
+}
+
+.study-nav-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.study-nav-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  background: var(--background-modifier-border);
+  color: var(--text-normal);
+}
+
+.study-nav-badge.kind-lecture,
+.study-nav-badge.kind-knowledge {
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--text-accent);
+}
+
+.study-nav-badge.kind-tasks,
+.study-nav-badge.kind-task {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--color-green, #10b981);
+}
+
+.study-nav-badge.kind-appendix {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--color-orange, #d97706);
+}
+
+.study-nav-crumb {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text-normal);
+}
+
+.study-nav-crumb-muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.study-nav-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.study-nav-progress {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.study-nav-toggle {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: var(--radius-s, 4px);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.study-nav-bar:hover .study-nav-toggle {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+/* 浮动目录弹窗 */
+.study-nav-popover {
+  position: fixed;
+  z-index: var(--layer-popover, 60);
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(68vh, 520px);
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  box-shadow: var(--shadow-l, 0 10px 30px rgba(0, 0, 0, 0.25));
+  overflow: hidden;
+  font-size: var(--font-ui-small, 13px);
+}
+
+.study-nav-popover-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.study-nav-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.study-nav-filter-btn {
+  padding: 2px 8px;
+  height: auto;
+  font-size: 12px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.study-nav-filter-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.study-nav-filter-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.study-nav-search {
+  flex: 0 1 160px;
+  min-width: 100px;
+  padding: 3px 8px;
+  font-size: 12px;
+  height: 26px;
+}
+
+.study-nav-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.study-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-s, 4px);
+  cursor: pointer;
+  color: var(--text-normal);
+  border-left: 3px solid transparent;
+  transition: background-color 80ms ease;
+}
+
+.study-nav-item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.study-nav-item.is-active {
+  background: var(--background-secondary-alt, var(--background-modifier-hover));
+  border-left-color: var(--interactive-accent);
+  font-weight: 600;
+  color: var(--text-accent);
+}
+
+.study-nav-item.level-1,
+.study-nav-item.level-2 {
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.study-nav-item.level-1:first-child,
+.study-nav-item.level-2:first-child {
+  margin-top: 0;
+}
+
+.study-nav-item.level-3 {
+  padding-left: 20px;
+}
+
+.study-nav-item.level-4 {
+  padding-left: 34px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.study-nav-item.level-4.is-active {
+  color: var(--text-accent);
+}
+
+.study-nav-item-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.study-nav-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+.study-nav-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+/* 右侧边栏学习面板里的本章导航卡片 */
+.study-panel-outline-card {
+  margin: 8px 0 12px 0;
+  padding: 8px;
+  border-radius: var(--radius-m, 6px);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.study-panel-outline-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.study-panel-outline-list {
+  max-height: 220px;
+  overflow-y: auto;
+}
