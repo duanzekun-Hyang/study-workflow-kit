@@ -1,0 +1,6 @@
+# 本地 0-Token 三引擎参考资料抓取与质量体检脚本（vault/Scripts/fetch_refs.py）所需 Python 依赖
+# 推荐使用 Python 3.11 / 3.12（预编译二进制轮子最完整）：
+#   py -3.12 -m pip install -r requirements-refs.txt
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+trafilatura>=1.12.0

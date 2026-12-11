@@ -11,7 +11,8 @@ AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek / DeepSeek H
 
 | 位置 | 内容 |
 |---|---|
-| `vault/` | 装进 Obsidian 库根目录的文件：`Scripts/`（Templater 脚本，`lib_ai.js` 是 AI 后端适配层）、`Templates/`、`学习工作流指令/`、使用说明 |
+| `vault/` | 装进 Obsidian 库根目录的文件：`Scripts/`（Templater 脚本、`lib_ai.js` AI 后端适配层、`fetch_refs.py` 本地 0-Token 三引擎参考抓取与质量体检脚本）、`Templates/`、`学习工作流指令/`、`插件/study-panel/`、`教学规范.md`、使用说明 |
+| `requirements-refs.txt` | 本地 0-Token 离线参考抓取脚本所需 Python 依赖（`beautifulsoup4` / `lxml` / `trafilatura`） |
 | `claude/skills/study-book/` | Claude Code 的 `/study-book` 技能（装到 `%USERPROFILE%\.claude\skills\`） |
 | `examples/_试运行/` | 试运行项目（双击 `安装并添加试运行项目.cmd` 才会装） |
 | `安装.cmd` / `install.ps1` | 把套件装进 Obsidian 库（第一次会问库的位置） |
@@ -42,6 +43,27 @@ AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek / DeepSeek H
 | 升级后想退回旧版 | `git log --oneline` 找到旧版本的提交号 → `git checkout 提交号` → 双击 `安装.cmd`；回到最新版：`git checkout main` |
 
 安装脚本**不会**覆盖：`学习设置.md`、学习项目、笔记、卡片、库里已有的 `.gitignore`。
+
+## 换新电脑 / 从 GitHub 一键复现完整体验
+
+在新 Windows 电脑上按以下 4 步即可恢复全部功能（含 `study-panel` 吸顶定位条、离线双轨参考抓取与多 AI 后端切换）：
+
+1. **拉取两个仓库**（套件仓库不要放进笔记库）：
+   ```powershell
+   git clone https://github.com/duanzekun-Hyang/study-workflow-kit.git D:\study-workflow-kit
+   git clone https://github.com/duanzekun-Hyang/study-with-Obsidain-and-Ai.git E:\Obsidian_files\study-with-ai
+   ```
+2. **安装本机基础工具**（离线参考抓取与书籍导入共用，只需装一次）：
+   ```powershell
+   winget install Git.Git Python.Python.3.12 JohnMacFarlane.Pandoc
+   ```
+3. **运行安装脚本并自动装好 Python 依赖**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File D:\study-workflow-kit\install.ps1 -Vault "E:\Obsidian_files\study-with-ai" -InstallDeps
+   ```
+4. **在 Obsidian 中完成最后 2 处启用**：
+   - 打开笔记库 →「设置 → 第三方插件」确认已启用 **Templater**、**Obsidian Git** 和 **学习面板（study-panel）**；
+   - 按你使用的 AI 后端完成登录或配置环境变量（见下方「换 AI」），在 `学习设置.md` 可同时配置日常 `AI后端` 与探路用 `寻源后端` / `寻源模型`。
 
 ## 换 AI
 

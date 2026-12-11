@@ -7,7 +7,7 @@
   - 不会动：学习设置.md、你的学习项目、笔记、卡片；库里已有的 .gitignore
   - 加 -Trial 才会复制试运行项目（学习\_试运行）
 #>
-param([string]$Vault, [switch]$Trial)
+param([string]$Vault, [switch]$Trial, [switch]$InstallDeps)
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 $Version = (Get-Content (Join-Path $Root 'VERSION') -Raw).Trim()
@@ -49,11 +49,17 @@ $Ignore = Join-Path $Vault '.gitignore'
 if (Test-Path -LiteralPath $Ignore) { Write-Host '  - .gitignore 已存在，保留你的版本' }
 else { Copy-Item -LiteralPath (Join-Path $Src '.gitignore') -Destination $Ignore; Write-Host '  ✓ .gitignore' }
 
-# 若库里已安装 study-panel 插件，同步更新插件代码（不动 data.json 里的阅读进度记录）
+# 安装/同步 study-panel 插件（首次安装自动建目录，升级时保留 data.json 里的阅读进度记录）
+$PluginSrc = Join-Path $Src '插件\study-panel'
 $PluginDst = Join-Path $Vault '.obsidian\plugins\study-panel'
-if (Test-Path -LiteralPath $PluginDst) {
-  Copy-Folder (Join-Path $Src '插件\study-panel') $PluginDst
-  Write-Host '  ✓ 插件 study-panel（重载 Obsidian 或开关一次插件生效）'
+if (Test-Path -LiteralPath $PluginSrc) {
+  $PluginExisted = Test-Path -LiteralPath $PluginDst
+  Copy-Folder $PluginSrc $PluginDst
+  if ($PluginExisted) {
+    Write-Host '  ✓ 插件 study-panel（已更新，重载 Obsidian 或开关一次插件生效）'
+  } else {
+    Write-Host '  ✓ 插件 study-panel（新安装：请在 Obsidian「设置 → 第三方插件」启用它）'
+  }
 }
 
 # Claude Code 的 /study-book 技能（Claude 和 DeepSeek 后端在终端里可用；Codex 用「学习工作流指令/导入书籍.md」）
@@ -66,6 +72,34 @@ if ($Trial) {
   if (Test-Path -LiteralPath $TrialDst) { Write-Host '  - 学习\_试运行 已存在，没有覆盖（想重来就先删掉它）' }
   else { Copy-Folder (Join-Path $Root 'examples\_试运行') $TrialDst; Write-Host '  ✓ 试运行项目 学习\_试运行' }
 }
+
+# 检查离线双轨参考抓取脚本（fetch_refs.py）的本机依赖（不阻塞安装）
+$ReqFile = Join-Path $Root 'requirements-refs.txt'
+$Py312 = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
+$PyCmd = $null
+$PyArgs = @()
+if (Test-Path -LiteralPath $Py312) { $PyCmd = $Py312 }
+elseif (Get-Command py -ErrorAction SilentlyContinue) { $PyCmd = 'py'; $PyArgs = @('-3.12') }
+elseif (Get-Command python -ErrorAction SilentlyContinue) { $PyCmd = 'python' }
+
+if ($PyCmd) {
+  & $PyCmd @($PyArgs + @('-c', 'import bs4, lxml, trafilatura')) 2>$null | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    Write-Host '  ✓ 离线参考抓取 Python 依赖已就绪（bs4 / lxml / trafilatura）'
+  } elseif ($InstallDeps -and (Test-Path -LiteralPath $ReqFile)) {
+    Write-Host '  … 正在自动安装离线参考抓取 Python 依赖（requirements-refs.txt）' -ForegroundColor Yellow
+    & $PyCmd @($PyArgs + @('-m', 'pip', 'install', '-r', $ReqFile, '--quiet'))
+    if ($LASTEXITCODE -eq 0) { Write-Host '  ✓ 离线参考抓取 Python 依赖安装完成' }
+    else { Write-Host "  ! 自动安装未成功，请手动运行：py -3.12 -m pip install -r `"$ReqFile`"" -ForegroundColor Yellow }
+  } else {
+    Write-Host "  ! 新电脑如需使用「模块探路寻源与 0-Token 本地抓取」，请运行：py -3.12 -m pip install -r `"$ReqFile`"（或下次安装加 -InstallDeps）" -ForegroundColor Yellow
+  }
+} else {
+  Write-Host '  ! 未检测到 Python 3.12：如需使用离线参考抓取，请运行 winget install Python.Python.3.12' -ForegroundColor Yellow
+}
+$HasPandoc = (Get-Command pandoc -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Pandoc\pandoc.exe'))
+if ($HasPandoc) { Write-Host '  ✓ Pandoc 已就绪（技术网页代码块/表格高保真转换）' }
+else { Write-Host '  ! 未检测到 Pandoc（可选但推荐）：winget install JohnMacFarlane.Pandoc' -ForegroundColor Yellow }
 
 Write-Host ''
 Write-Host "完成！已安装 v$Version。" -ForegroundColor Green
