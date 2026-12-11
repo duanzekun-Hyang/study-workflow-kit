@@ -83,13 +83,21 @@ elseif (Get-Command py -ErrorAction SilentlyContinue) { $PyCmd = 'py'; $PyArgs =
 elseif (Get-Command python -ErrorAction SilentlyContinue) { $PyCmd = 'python' }
 
 if ($PyCmd) {
-  & $PyCmd @($PyArgs + @('-c', 'import bs4, lxml, trafilatura')) 2>$null | Out-Null
-  if ($LASTEXITCODE -eq 0) {
+  $PrevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  & $PyCmd @($PyArgs + @('-W', 'ignore', '-c', 'import bs4, lxml, trafilatura')) 2>$null | Out-Null
+  $PyCheckCode = $LASTEXITCODE
+  $ErrorActionPreference = $PrevEap
+  if ($PyCheckCode -eq 0) {
     Write-Host '  ✓ 离线参考抓取 Python 依赖已就绪（bs4 / lxml / trafilatura）'
   } elseif ($InstallDeps -and (Test-Path -LiteralPath $ReqFile)) {
     Write-Host '  … 正在自动安装离线参考抓取 Python 依赖（requirements-refs.txt）' -ForegroundColor Yellow
+    $PrevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & $PyCmd @($PyArgs + @('-m', 'pip', 'install', '-r', $ReqFile, '--quiet'))
-    if ($LASTEXITCODE -eq 0) { Write-Host '  ✓ 离线参考抓取 Python 依赖安装完成' }
+    $PipCode = $LASTEXITCODE
+    $ErrorActionPreference = $PrevEap
+    if ($PipCode -eq 0) { Write-Host '  ✓ 离线参考抓取 Python 依赖安装完成' }
     else { Write-Host "  ! 自动安装未成功，请手动运行：py -3.12 -m pip install -r `"$ReqFile`"" -ForegroundColor Yellow }
   } else {
     Write-Host "  ! 新电脑如需使用「模块探路寻源与 0-Token 本地抓取」，请运行：py -3.12 -m pip install -r `"$ReqFile`"（或下次安装加 -InstallDeps）" -ForegroundColor Yellow
