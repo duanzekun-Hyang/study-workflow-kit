@@ -15,7 +15,8 @@ Obsidian 里用 AI 学习的那套「软件」。和笔记库**是两个仓库**
 |---|---|
 | `vault/` | 装进 Obsidian 库根的文件：`Scripts/`（Templater 用户脚本）、`Templates/`、`学习工作流指令/`、使用说明 |
 | `vault/Scripts/lib_ai.js` | **AI 后端适配层**：读库根 `学习设置.md` 的 frontmatter，决定用哪个后端、怎么拼命令行 |
-| `vault/Scripts/lib_study.js` | 学习助手主体（约 2400 行）：菜单动作、提示词模板（`ACTIONS`）、进度/复习/卡片计算、表格 `\|` 兜底 |
+| `vault/Scripts/lib_study.js` | 学习助手主体：菜单动作、提示词模板（`ACTIONS`）、进度/复习/卡片计算、离线双轨参考确定性喂料、表格 `\|` 兜底 |
+| `vault/Scripts/fetch_refs.py` | 本地 0-Token 三引擎参考资料抓取与 4 项质量体检脚本（Git sparse / BS4+Pandoc / Trafilatura / PDF 软链接） |
 | `vault/Scripts/ask_claude.js` | 划线提问：选中文字 → 选提问方式 → 后台回答 → 写进 `问答/` |
 | `claude/skills/study-book/` | Claude Code 的 `/study-book` 技能（装到 `%USERPROFILE%\.claude\skills\`） |
 | `examples/_试运行/` | 试运行项目，只有双击 `安装并添加试运行项目.cmd` 才装 |

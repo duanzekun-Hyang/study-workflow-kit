@@ -69,7 +69,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.11.0';
+const VERSION = 'v3.12.0';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -1161,10 +1161,11 @@ function parseProgressRows(text) {
   return rows;
 }
 
-// 这次要学的是第几课 / 章：当前打开的是 章节/ 或 资料/ 里以序号开头的笔记就用它，否则取进度表里第一个「未开始」
+// 这次要学的是第几课 / 章：当前打开的是 章节/ 或 资料/（不含 资料/参考/）里以序号开头的笔记就用它，否则取进度表里第一个「未开始」
 function targetUnitNo(projectDir, filePath, rows) {
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
-  if (filePath && (filePath.startsWith(rel('章节/')) || filePath.startsWith(rel('资料/')))) {
+  const inBook = filePath && filePath.startsWith(rel('资料/')) && !filePath.startsWith(rel('资料/参考/'));
+  if (filePath && (filePath.startsWith(rel('章节/')) || inBook)) {
     const n = (filePath.split('/').pop().match(/^(\d+)/) || [])[1];
     if (n) return Number(n);
   }
@@ -1526,7 +1527,7 @@ ${skill ? '- 每课优先产出项目增量：动手任务和验收要落到 `�
 - 测验时我会给每个回答标「把握 1～5」。把握 ≥4 却答错（❌）的是最危险的薄弱点，记入薄弱点时标「高把握错误」，复习时优先考；每道非 ✅ 题最多提炼 1 条概念级薄弱点并与已有待巩固项去重。
 ${skill ? `- 实操渐撤与安全边界：高危系统变更（如可能锁死登录或破坏服务的配置）给完整验证步骤 + 执行前预测问题；只读查询与 \`~/practice/\` 沙箱练习隐去关键参数让我自己拼命令。
 - 如果 \`资料/\` 里有参考书：规划路线图和编写讲义时以参考书为主要依据，每课注明参考章节，用 [[完整路径#标题]] 链接到原文；先看各书的 \`目录.md\`，用搜索找相关段落，只读需要的部分。参考书之间或与官方文档冲突时，在附录或 \`> [!note]-\` 折叠框说明差异。
-- 讲义里的命令和配置必须准确：拿不准时联网搜索官方文档核对，在「参考资料」里列出链接；会造成破坏的命令用 \`> [!warning]\` 标出；留言处理的报错复盘一律归档进该课「排障与扩展附录」，不插进讲义正文前部。
+- 双轨资料源与准确性纪律：开课优先读取 \`资料/参考/\` 下绑定本课的离线一手原文（轨 A 事实裁决源 + 环境实测负责参数与版本准确度；轨 B 教学与实践源负责直觉类比、因果拆解与防坑场景，借骨不搬肉）；三者冲突时严格按「本项目环境与验收约束 > 环境实测与轨 A 事实源 > 轨 B 教学源」裁决；严禁引用二手 SEO 聚合博客或编造未核实的链接；会造成破坏的命令用 \`> [!warning]\` 标出；留言处理的报错复盘一律归档进该课「排障与扩展附录」，不插进讲义正文前部。
 ` : ''}
 ## 教学规范
 > 讲课、出题、批改必须遵守（完整版见库根目录的 教学规范.md）：
@@ -1534,7 +1535,7 @@ ${skill ? `- 实操渐撤与安全边界：高危系统变更（如可能锁死�
 - 顺序与渐撤：先定目标与前置知识；高危操作给完整规程+预测，安全沙箱练习渐撤挖空促成主动提取；缺前置知识时先补，不直接判没掌握。
 - 出题：严格对应正文已讲透的核心内容；一题一考点（最多 1～2 小问），每题预设 2～3 条【得分点】；按「机制理解→应用/命令→排障/迁移」递进。
 - 批改：严格对照【得分点】判档（全中必判 ✅，拓展放「💡 补充」不扣分）；反馈限 150～250 字，直指推理断环；每道非 ✅ 题最多记 1 条概念级薄弱点并与已有待巩固项语义去重。
-- 准确与维护：重要技术知识以官方文档和实测为准；留言处理的报错与误操作记录归档进折叠附录，不打断正文主线；发现旧解释有误主动纠正。
+- 双轨参考与准确：重要技术知识以环境实测与轨 A 事实裁决源为准，轨 B 教学源只借讲法与防坑骨架且不突破项目约束；留言处理的报错与误操作记录归档进折叠附录，不打断正文主线；发现旧解释有误主动纠正。
 - 效果：以理解、独立提取和迁移为目标；保留我的主动思考权，鼓励我用自己的话复述与验证。
 
 ## 学习阶段和前置条件
@@ -1553,8 +1554,9 @@ ${skill ? `- 实操渐撤与安全边界：高危系统变更（如可能锁死�
 | 位置 | 内容 | 谁来写 |
 |---|---|---|
 | \`准备.md\` | 环境档案、环境探测结果、准备清单 | 环境档案和勾选由我做；你只能在「准备清单」末尾追加新项、在「备注」里补充 |
-${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成标准 | 你写，我提意见后你改 |\n| `实操/` | 每课的自动验收脚本 `<序号>-check.sh` 和验收结果 `<序号>-验收结果.md` | 脚本你写；结果由脚本在我的练习环境里生成 |\n| `项目/任务书.md` | 项目目标、交付物、里程碑、项目级验收 | 你写，我确认后改 |\n| `项目/里程碑/` | 每个里程碑的产出记录（M1-xxx.md） | 你写，我补充 |\n| `项目/证据/` | 截图、命令输出、证书信息 | 我贴，你引用 |\n| `项目/scripts/` | 项目用的脚本（巡检、备份等） | 你写，验收脚本检查 |\n' : ''}| \`资料/原书/\` | ${skill ? '（可选）参考书' : ''}原始 EPUB / PDF / 照片 | 只读，不要修改 |
+${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成标准 | 你写，我提意见后你改 |\n| `实操/` | 每课的自动验收脚本 `<序号>-check.sh` 和验收结果 `<序号>-验收结果.md` | 脚本你写；结果由脚本在我的练习环境里生成 |\n| `项目/任务书.md` | 项目目标、交付物、里程碑、项目级验收 | 你写，我确认后改 |\n| `项目/里程碑/` | 每个里程碑的产出记录（M1-xxx.md） | 你写，我补充 |\n| `项目/证据/` | 截图、命令输出、证书信息 | 我贴，你引用 |\n| `项目/scripts/` | 项目用的脚本（巡检、备份等） | 你写，验收脚本检查 |\n' : ''}| \`资料/原书/\` | ${skill ? '（可选）参考书' : ''}原始 EPUB / PDF / 照片（或大文件软链接，不进 Git） | 只读，不要修改 |
 | \`资料/<书名>/\` | ${skill ? '（可选）参考书' : ''}转换后的 Markdown，按章拆分，含 \`目录.md\` | 转换时由你生成，之后只修正转换错误 |
+| \`资料/参考/\` | 模块探路寻源清单 \`清单.json\`、本地 0-Token 抓回的一手原文 \`ref-*.md\` 与双轨索引 \`目录.md\` | 「模块探路寻源」更新 \`清单.json\`；\`ref-*.md\` 与 \`目录.md\` 由本地脚本生成，开课只读不改 |
 | \`章节/\` | 每${skill ? '课' : '章'}一篇学习笔记 | 「我的总结」${skill ? '「我的实操记录」' : ''}由我写，其余由你写 |
 | \`测验/\` | 每次读后测验或复习一篇，我在里面一题一题作答 | 题目和反馈由学习助手脚本追加 |
 | \`测验/.题库/\` | 预先出好、还没展示给我的题 | 只供脚本使用，**任何输出里都不要泄露其中的题目** |
@@ -1633,6 +1635,7 @@ async function buildPanelMd(app, ctx) {
   const qa = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(rel('问答/')))
     .sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0)).slice(0, 3);
   const msg = (await app.vault.adapter.read(rel('助手消息.md')).catch(() => '')).split('\n').filter((l) => /^## /.test(l)).slice(0, 4);
+  const refsSummary = await summarizeLocalRefs(app, projectDir, info.current ? info.current.no : info.nextNo).catch(() => null);
   const out = [
     '# 学习面板', '',
     `> ${today} · 按 Ctrl+Shift+S →「📋 学习面板」刷新；右键标签页可以固定到侧边栏。`, '',
@@ -1641,6 +1644,7 @@ async function buildPanelMd(app, ctx) {
     ms ? `- 里程碑：${ms}` : '',
     `- 进度：${doneN}/${rows.length} ${skill ? '课' : '章'}已学`,
     `- 下一步：**${d.label}**`,
+    refsSummary ? `- 离线参考：${refsSummary}` : '',
     quiz ? `- 进行中的测验：[[${quiz.path.replace(/\.md$/, '')}]]` : '',
     '', '## 今天要做的', '',
     ...(tasks.length ? tasks : ['- 今天还没排计划：按 Ctrl+Shift+S →「☀️ 今日学习」']),
@@ -1754,7 +1758,8 @@ status: 读前
 > - 本课高频报错与排查方法
 
 ### 参考资料
-- <官方文档链接>
+- 轨 A · 事实源：[[<项目路径>/资料/参考/ref-...]] / <官方链接>
+- 轨 B · 教学源：[[<项目路径>/资料/参考/ref-...]] / <权威教学链接>
 
 ## 我的总结
 %% 学之前先在每个读前问题下写一句「我的猜测」。学完合上讲义，自己写 5 行左右。写完按 Ctrl+Shift+S →「总结写好了」。 %%
@@ -1843,27 +1848,68 @@ ${ctx.dueList}
    - 已经有 路线图.md 和学习记录时：保留已学过的课（进度表里状态不是「未开始」的），编号不变，只调整后面的课；进度表同步增删对应行；
    - 开头写「学完后你能做出什么」和两行「项目任务书：[[${ctx.projectDir}/项目/任务书]]」「练习环境：见 [[${ctx.projectDir}/准备]]」，不要在路线图里重复环境信息或写环境准备步骤；
    - 课程需要、但环境里还没有的准备（要装的软件、要开的端口、要配好的 SSH、要做的快照等），追加到 准备.md「准备清单」末尾，每项一行：\`- [ ] 要做什么（为什么需要）· 第 NN 课前 · 确认方法：一条能看到结果的命令或现象\`，NN 是第一次需要它的课；只是建议的项写「可选」。已有的项不要重复，不要改我已经勾选的项；
-   - 课程内容以当前主流、官方推荐的做法为准，拿不准时联网搜索核对；
-   - 在 准备.md「资料与版本」表里为每份参考资料（参考书、主要官方文档）补一行：资料的版本、它基于的软件版本、我环境里的版本、一致吗。已有的行不要改。版本不一致会影响课程时，在输出里提醒我。
+   - 课程内容以当前主流、官方推荐的做法为准，拿不准时联网搜索核对；在 路线图.md 末尾「## 参考资料」按**双轨**为本学科列出 2～4 个「轨 A · 事实裁决源（官方文档/规范/标准）」与 2～4 个「轨 B · 教学与实践源（名校公开课/认证免费教材/行业最佳实践指南，严禁二手 SEO 聚合博客）」；
+   - 在 准备.md「资料与版本」表里**只登记需要核对软件版本的核心官方文档或本地绑定教材**（跨版本的通用教学源只放 路线图.md，不要填进 准备.md，避免每课开课时触发版本不一致弹窗）；已有的行不要改。
 3. 在 进度.md 的进度表里为每课加一行，第一列写 [[${ctx.projectDir}/章节/<两位序号>-<课名>]]，状态「未开始」（笔记稍后才会创建）。
 4. 学习日志加一行。
 输出：4～6 行简短说明（几个里程碑几课、每个里程碑产出什么、建议每周学几课、从哪里开始），最后一行单独写：
 OPEN: 路线图.md`,
 
-  next: (ctx) => header('开始新一课', ctx) + `步骤：
-1. 确定这次学哪一${ctx.unit}：如果我当前打开的笔记是 资料/ 里某一章的原文或 章节/ 里的笔记，就学它；否则取进度表里第一个「未开始」的。
+  scoutRefs: (ctx) => header('模块探路寻源', ctx) + `目标模块：${ctx.targetModule || '下一个未完成模块'}
+目标模块包含的课程与目标（来自 路线图.md）：
+"""
+${ctx.moduleSection || '（请直接阅读 路线图.md 找到目标模块）'}
+"""
+步骤（跨学科通用，低额度精准寻源）：
+1. 读 CLAUDE.md、准备.md、路线图.md，以及已有的 资料/参考/清单.json（如果存在）。
+2. 为目标模块遴选 **3～6 篇高复用度一手双轨资料**（同模块多课可共用同一篇权威资料，不需要每课硬凑很多篇），必须同时覆盖：
+   - **轨 A（track: "fact"，事实裁决源）**：该学科的官方文档、官方标准/手册、官方 GitHub 文档仓库的原生 \`.md\` 路径（优先选 GitHub 原生 Markdown 仓库 \`kind: "git"\` 或直链 \`.md\`，其次选静态官方网页 \`kind: "web"\`）；
+   - **轨 B（track: "pedagogy"，教学与实践源）**：该学科公认的名校公开课讲义、官方认证免费学习站、行业安全/工程最佳实践基线、高口碑原理图解。
+   - **严禁选用二手聚合站/SEO 内容农场**（如 CSDN、博客园、掘金、知乎专栏、Medium、dev.to、OneUptime、GeeksforGeeks、W3Schools、Tecmint 等）；**不要引用工作区外的私人笔记或未验证的 404 链接**。
+3. 联网核验 URL / Git 仓库路径的真实存在性（总搜索次数严格控制在 **2～4 次** 以内，只核验真实网址与文件路径，**不要把长网页全文抓进对话上下文**，正文下载交给接下来的本地 0-Token 脚本）。
+4. 将本模块条目**增量合并**写入 \`资料/参考/清单.json\`（保留其他模块已有条目；相同 \`id\` 则更新），严格使用如下 JSON Schema：
+\`\`\`json
+{
+  "updated": "${ctx.today}",
+  "items": [
+    {
+      "id": "简短英文连字符标识（如 m2-ubuntu-systemd）",
+      "title": "清晰的中文或中英对照标题",
+      "track": "fact 或 pedagogy",
+      "kind": "git 或 web 或 raw 或 pdf_link",
+      "repo": "kind=git 时填 https://github.com/org/repo.git",
+      "path": "kind=git 时填仓库内单文件或子目录路径（如 docs/foo.md）",
+      "branch": "kind=git 时可选，默认主分支可省略",
+      "url": "kind=web/raw 时填最终直达网址（严禁填重定向跳转短链）；kind=git 时可填对应网页阅读链接",
+      "module": "${ctx.targetModule || ''}",
+      "lessons": ["06"],
+      "keywords": ["大手册(>25KB)时列出本模块必查的 3～6 个精确关键词"],
+      "why": "一句话说明本模块借它核对什么参数或学习什么讲法"
+    }
+  ]
+}
+\`\`\`
+5. 只修改 \`资料/参考/清单.json\`，不要修改 章节/、进度.md 或 准备.md。
+输出：用简洁列表汇报本模块新增/更新了几篇轨 A 事实源和几篇轨 B 教学源（每条写清 id、绑定课号、来源域名/仓库和用途），最后一行不要写 OPEN（脚本会自动接管执行 0-Token 本地抓取并打开目录）。`,
+
+  next: (ctx) => header('开始新一课', ctx) + `${ctx.boundRefsText ? `${ctx.boundRefsText}\n\n` : ''}步骤：
+1. 确定这次学哪一${ctx.unit}：如果我当前打开的笔记是 资料/ 里导入书籍的某一章原文（**不含 资料/参考/ 下的参考资料**）或 章节/ 里的笔记，就学它；否则取进度表里第一个「未开始」的。
 2. 如果 章节/ 里已经有这一${ctx.unit}的笔记且「读前问题」已经写好，不要重写，直接输出 OPEN。
 3. 新建 章节/<两位序号>-<名称>.md：
    - 读书模式：用「读书模式模板」。只看该章的标题结构和开头导读，写 3～5 个读前问题，只写问题，不写答案和提示；每个问题下面留一行「   - 我的猜测：」给我填。
    - 技能模式：用「技能模式模板」，按 路线图.md 里这一课的目标和完成标准编写：
      · 「完成标准」照抄路线图里这一课的标准，写成任务清单；
      · 读前问题 3～5 个（只写问题，每个下面留一行「   - 我的猜测：」给我填）；
-     · 如果 资料/ 里有参考书：按路线图里这一课的「参考」找到对应章节，以它为主要依据，讲义开头写「参考：[[章节完整路径]]」；
+     · 如果 资料/ 里有导入的参考书：按路线图里这一课的「参考」找到对应章节，以它为主要依据，讲义开头写「参考：[[章节完整路径]]」；
+     · **离线双轨参考源使用纪律**：
+       - 若上方【本课已备好的离线双轨参考原文】列出了本课的本地 \`资料/参考/ref-*.md\`，**直接按提示读取这 1～3 篇本地文件**（≤25KB 读全文，>25KB 大手册只按关键词检索对应段落，严禁把整本大手册硬塞进上下文），**默认不要重复发起联网搜索**（仅在本地原文缺失关键环境细节且当前后端有搜索工具时最多补 1 次精准核查）；
+       - 若本课尚未准备本地离线参考原文：有联网搜索工具时最多做 2～3 次双轨精准核查（1 次查权威教学/基线源，1～2 次查官方源）；无搜索工具时退回练习环境本机手册（如 man/--help）与内置经典教学法，**严禁伪造未核实的链接**；
+       - **三级裁决铁律**：\`本项目环境与验收约束（准备.md/任务书/路线图/check.sh） > 环境实测与轨 A 事实源 > 轨 B 教学与实践源\`。从轨 B 教学源只借「痛点引入、生活类比、因果拆解与常见误区（借骨不搬肉）」，绝不把多流派旁支塞爆正文，更严禁照搬外部教程擅自修改项目端口或破坏验收约束；所有进测验的机制必须用统一术语内化写进正文（保持讲义 100% 自包含）。
      · 先读 项目/任务书.md 和 路线图.md，讲义开头写「> [!info] 本课在项目中的位置」：服务哪个里程碑、本课产出什么、放进 项目/ 的哪个文件；
      · 严格按模板分为「## 讲义」「## 实操任务」「## 排障与扩展附录」三部分，**严禁在讲义第一节提前把实操任务的全套命令和长输出抄写一遍**：
        1) 「## 讲义」：只讲本课最核心的 2～4 个概念/机制。每个小节先给**生活类比或直觉图景**，再讲**为什么存在与底层因果机制**（凡是测验会考到的机制必须在这里讲透，配合简明的 mermaid 图和最小短命令示意）；每个主要小节末尾必须放 1 个默认折叠的 \`> [!question]- ⏸ 停一下自测：……\`（里面写 2 句话答案）。主角命令在正文讲透「为什么存在/能做什么/真实场景」，次要辅助命令收进附录。
        2) 「## 实操任务」：2～4 个任务，每个有明确验收标准，至少一项产出到 \`项目/\` 并更新 \`项目/里程碑/Mx-*.md\`。**按安全边界分级渐撤**：凡涉及可能锁死登录或影响现有系统服务的高危操作（如 sudoers、sshd_config、防火墙等），必须给完整已验证步骤、留后路提醒和一句「执行前先预测结果」；凡属于只读查询或 \`~/practice/\` 沙箱目录内的安全操作，只给任务目标与参数提示（或挖掉关键选项/留 1～2 行 \`# TODO\`），让我自己动手拼出命令，不要全程喂现成代码块。需要新前置条件时追加到 准备.md「准备清单」并在输出提醒我。
-       3) 「## 排障与扩展附录」：使用默认折叠的 \`> [!note]- 版本差异与命令速查\`（准备.md 标 ⚠️ 的版本差异、非主角命令说明与速查表都放这里）和 \`> [!warning]- 常见踩坑与排错记录\`，最后在「### 参考资料」列官方文档链接（用 WebSearch/WebFetch 核对关键命令与参数）；
+       3) 「## 排障与扩展附录」：使用默认折叠的 \`> [!note]- 版本差异与命令速查\`（准备.md 标 ⚠️ 的版本差异、非主角命令说明与速查表都放这里）和 \`> [!warning]- 常见踩坑与排错记录\`，最后在「### 参考资料」分别列出本课实际参考的**轨 A 事实源**与**轨 B 教学源**（优先写 \`[[${ctx.projectDir}/资料/参考/ref-...]]\` 本地离线双链 + 原始链接）；
      · 讲义和实操里的命令要能在 准备.md 记录的「终端shell」里直接运行；用到 bash 专有语法而终端不是 bash 时，先写一步「输入 bash 回车」；
      · 实操任务 2～4 个，每个都有明确的验收标准，只用 准备.md 里已经具备的条件就能完成；其中至少一项产出到 \`项目/\`（脚本、配置、记录或证据），需要部署到服务器的部分同时放到练习环境的固定目录，并在 \`项目/里程碑/Mx-*.md\` 里追加一行；需要新条件（软件、端口、权限）时，在 准备.md「准备清单」末尾追加一项「第 NN 课前」，并在输出里提醒我先做；
      · 按 CLAUDE.md 的「自动验收脚本规范」写 实操/<两位序号>-check.sh：对每个实操任务做只读检查，并检查本课留在练习环境里的项目产物（不要检查 Obsidian 库里的文件）；
@@ -2013,9 +2059,214 @@ const FALLBACK = {
   sync: () => '下次再同步，划线提问的记录都在 问答/ 里，不会丢',
   map: () => '暂时不用知识地图',
   message: () => '稍后再留言一次',
+  scoutRefs: () => '可直接手工编辑 资料/参考/清单.json 后运行「仅运行本地抓取脚本（0 Token）」，或晚点再探路',
 };
 const LABELS = { today: '排今日计划', roadmap: '生成路线图', next: '准备新一课', review: '检查总结', grade: '批改',
-  recall: '准备复习', resume: '整理上次的进度', sync: '同步提问', map: '更新知识地图', message: '处理留言' };
+  recall: '准备复习', resume: '整理上次的进度', sync: '同步提问', map: '更新知识地图', message: '处理留言', scoutRefs: '模块探路寻源' };
+
+// ---------- 离线双轨参考资料：按课确定性喂料 + 本地 0-Token 抓取（v3.12.0） ----------
+const REF_DIR_REL = '资料/参考';
+const REF_MANIFEST_REL = '资料/参考/清单.json';
+const REF_INDEX_REL = '资料/参考/目录.md';
+const safeRefId = (raw) => String(raw || '').trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64) || 'untitled';
+const normLessonNo = (x) => (/^\d+$/.test(String(x || '').trim()) ? String(Number(x)).padStart(2, '0') : String(x || '').trim());
+
+async function readRefManifest(app, projectDir) {
+  const p = projectDir ? `${projectDir}/${REF_MANIFEST_REL}` : REF_MANIFEST_REL;
+  try {
+    const raw = await app.vault.adapter.read(p);
+    const obj = JSON.parse(String(raw || '').replace(/^\uFEFF/, ''));
+    return Array.isArray(obj && obj.items) ? obj.items : [];
+  } catch (_) { return []; }
+}
+
+/** 脚本级确定性解析：为当前课号筛选本地已落盘的 资料/参考/ref-*.md，拼出防错位注入提示块。 */
+async function loadBoundRefs(app, projectDir, unitNo) {
+  if (unitNo === null || unitNo === undefined) return '';
+  const items = await readRefManifest(app, projectDir);
+  if (!items.length) return '';
+  const target = normLessonNo(unitNo);
+  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+  const base = app.vault.adapter.getBasePath ? app.vault.adapter.getBasePath() : '';
+  const matched = [];
+  for (const it of items) {
+    const ls = (Array.isArray(it.lessons) ? it.lessons : []).map(normLessonNo);
+    if (!ls.includes(target)) continue;
+    const rid = safeRefId(it.id || it.title);
+    const refRel = `${REF_DIR_REL}/ref-${rid}.md`;
+    const vaultRel = rel(refRel);
+    let sizeBytes = 0;
+    try {
+      const full = base ? path.join(base, vaultRel) : '';
+      if (full && fs.existsSync(full)) sizeBytes = fs.statSync(full).size;
+      else if (await app.vault.adapter.exists(vaultRel)) {
+        const st = await app.vault.adapter.stat(vaultRel).catch(() => null);
+        sizeBytes = (st && st.size) || 1024;
+      } else continue;
+    } catch (_) { continue; }
+    const kb = Math.round((sizeBytes / 1024) * 10) / 10;
+    const isFact = /^(fact|official|事实源|事实|轨a|a)$/i.test(String(it.track || ''));
+    const kws = Array.isArray(it.keywords) ? it.keywords.filter(Boolean).slice(0, 6) : [];
+    const readHint = kb > 25
+      ? `大手册（${kb} KB）：严禁整篇通读撑爆上下文，请只按关键词${kws.length ? `（${kws.join(' / ')}）` : ''}检索并读取相关段落`
+      : `${kb} KB，全文可读`;
+    matched.push(`- [${isFact ? '轨A·事实裁决源' : '轨B·教学与实践源'}] \`${refRel}\`（${readHint}）— ${it.title || rid}${it.why ? `；用途：${it.why}` : ''}`);
+  }
+  if (!matched.length) return '';
+  return [
+    `【本课（第 ${target} 课）已备好的离线双轨参考原文——由脚本按 清单.json 确定性匹配，请直接读取以下本地文件，默认无需重复联网盲搜】`,
+    ...matched,
+    `（完整双轨索引见 \`${REF_INDEX_REL}\`；若某篇为轨 B 教学源，只借直觉、因果与防坑骨架，严禁突破本项目 准备.md / 路线图.md / check.sh 约束）`,
+  ].join('\n');
+}
+
+async function summarizeLocalRefs(app, projectDir, unitNo) {
+  const items = await readRefManifest(app, projectDir);
+  if (!items.length) return '';
+  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+  let cached = 0, cur = 0;
+  const target = unitNo !== null && unitNo !== undefined ? normLessonNo(unitNo) : '';
+  for (const it of items) {
+    const rid = safeRefId(it.id || it.title);
+    if (await app.vault.adapter.exists(rel(`${REF_DIR_REL}/ref-${rid}.md`))) {
+      cached++;
+      if (target && (Array.isArray(it.lessons) ? it.lessons : []).map(normLessonNo).includes(target)) cur++;
+    }
+  }
+  const idx = rel('资料/参考/目录');
+  return `已离线缓存 ${cached}/${items.length} 篇${target ? `（下一课第 ${target} 课已绑定 ${cur} 篇）` : ''} · [[${idx}]]`;
+}
+
+function parseRoadmapModules(roadmapText) {
+  const text = String(roadmapText || '').replace(/\r/g, '');
+  const heads = [...text.matchAll(/^##\s+((?:模块|里程碑)[^\n]+)$/gm)];
+  return heads.map((h, i) => {
+    const start = h.index;
+    const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
+    const sec = text.slice(start, end).trim();
+    const lessons = [...sec.matchAll(/^\|\s*(\d{2})\s*\|/gm)].map((m) => m[1]);
+    return { title: h[1].trim(), section: sec, lessons };
+  });
+}
+
+function findPythonForRefs() {
+  if (process.platform === 'win32') {
+    const py312 = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe') : '';
+    if (py312 && fs.existsSync(py312)) return { cmd: py312, preArgs: [] };
+    if (fs.existsSync('C:\\Windows\\py.exe')) return { cmd: 'C:\\Windows\\py.exe', preArgs: ['-3.12'] };
+  }
+  return { cmd: 'python', preArgs: [] };
+}
+
+async function runFetchRefs(app, Notice, ctx, opts = {}) {
+  const vaultBase = app.vault.adapter.getBasePath();
+  const tpl = app.plugins && app.plugins.plugins && app.plugins.plugins['templater-obsidian'];
+  const folder = (tpl && tpl.settings && tpl.settings.user_scripts_folder) || 'Scripts';
+  const scriptPath = path.join(vaultBase, folder, 'fetch_refs.py');
+  if (!fs.existsSync(scriptPath)) {
+    new Notice(`找不到本地抓取脚本 ${folder}/fetch_refs.py，请先运行套件 install.ps1`, 10000);
+    return null;
+  }
+  const rel = (p) => (ctx.projectDir ? `${ctx.projectDir}/${p}` : p);
+  if (!(await app.vault.adapter.exists(rel(REF_MANIFEST_REL)))) {
+    new Notice(`还没有 ${REF_MANIFEST_REL}，请先运行「🧭 为某模块探路寻源」生成清单`, 10000);
+    return null;
+  }
+  const py = findPythonForRefs();
+  const args = [...py.preArgs, scriptPath, '--vault', vaultBase, '--project', path.join(vaultBase, ctx.projectDir || '')];
+  if (opts.module) args.push('--module', opts.module);
+  if (opts.force) args.push('--force');
+  new Notice('⬇️ 正在运行本地 0-Token 三引擎抓取与质量体检…', 5000);
+  const res = await new Promise((resolve) => {
+    let stdout = '', stderr = '', done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    let child;
+    try { child = spawn(py.cmd, args, { cwd: vaultBase, windowsHide: true }); } catch (e) { finish({ code: -1, stdout: '', stderr: e.message }); return; }
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ code: -1, stdout, stderr: stderr + '\n超过 5 分钟未完成，已停止' }); }, 300000);
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (e) => { clearTimeout(timer); finish({ code: -1, stdout, stderr: e.message }); });
+    child.on('close', (code) => { clearTimeout(timer); finish({ code, stdout, stderr }); });
+  });
+  const m = res.stdout.match(/FETCH_REFS_JSON:(\{.*\})/);
+  let summary = null;
+  if (m) { try { summary = JSON.parse(m[1]); } catch (_) {} }
+  if (!summary && res.code !== 0) {
+    const errText = (res.stderr || res.stdout || `退出码 ${res.code}`).trim().slice(0, 300);
+    await logIssue(app, ctx, '本地抓取参考资料（0 Token）', errText, '检查 Python 3.12 依赖或稍后重试');
+    new Notice(`⚠️ 本地抓取失败（已记进待修清单）：${errText.slice(0, 140)}`, 12000);
+    return null;
+  }
+  const s = summary || { ok: 0, skipped: 0, warn: 0, failed: 0, index_rel: rel(REF_INDEX_REL) };
+  const msg = `✅ 本地 0-Token 抓取与体检完成：新抓 ${s.ok} 篇、跳过已缓存 ${s.skipped} 篇${s.warn ? `、⚠️ 黄牌提醒 ${s.warn} 篇` : ''}${s.failed ? `、❌ 失败 ${s.failed} 篇` : ''}。已打开 资料/参考/目录.md`;
+  new Notice(msg, 12000);
+  await log(app, ctx, '本地抓取参考资料（0 Token）', `${msg}\n\n目录：[[${String(s.index_rel || rel(REF_INDEX_REL)).replace(/\.md$/, '')}]]`);
+  const idxFile = app.vault.getAbstractFileByPath(s.index_rel || rel(REF_INDEX_REL));
+  if (idxFile) await app.workspace.getLeaf(true).openFile(idxFile);
+  return s;
+}
+
+async function refsMenu(tp, app, Notice, ctx, perform) {
+  const rel = (p) => (ctx.projectDir ? `${ctx.projectDir}/${p}` : p);
+  const scout = AI.resolveScoutSettings ? AI.resolveScoutSettings(S) : { settings: S, model: '', nativeSearch: true, autoSwitched: false, label: S.ai };
+  const badge = scout.nativeSearch ? '✅ 原生实时搜索' : '⚠️ 无原生搜索索引';
+  const modelTag = scout.model ? ` · ${scout.model}` : '';
+  const items = [
+    [`🧭 为某模块探路寻源并离线抓取（${scout.label}${modelTag} [${badge}] → 0-Token 抓取）`, 'scout'],
+    ['⬇️ 仅运行本地抓取脚本（0 Token，按 清单.json 更新离线原文与体检目录）', 'fetch'],
+    ['🔄 强制重抓全部已登记资料（0 Token，覆盖已有 ref-*.md）', 'force'],
+    ['📖 打开参考资料目录（资料/参考/目录.md）', 'openIndex'],
+    ['📝 编辑参考清单（资料/参考/清单.json）', 'openManifest'],
+  ];
+  const choice = await tp.system.suggester(items.map((x) => x[0]), items.map((x) => x[1]), false, '离线双轨参考资料（Esc 取消）');
+  if (!choice) return;
+  if (choice === 'openIndex') {
+    const f = app.vault.getAbstractFileByPath(rel(REF_INDEX_REL));
+    if (f) await app.workspace.getLeaf(true).openFile(f);
+    else new Notice('还没有 资料/参考/目录.md，先选第一项探路寻源并抓取', 8000);
+    return;
+  }
+  if (choice === 'openManifest') {
+    const f = app.vault.getAbstractFileByPath(rel(REF_MANIFEST_REL));
+    if (f) await app.workspace.getLeaf(true).openFile(f);
+    else new Notice('还没有 资料/参考/清单.json，先选第一项生成清单', 8000);
+    return;
+  }
+  if (choice === 'fetch' || choice === 'force') {
+    await runFetchRefs(app, Notice, ctx, { force: choice === 'force' });
+    return;
+  }
+  if (!scout.nativeSearch) {
+    const go = await tp.system.suggester(
+      ['↩️ 先去 学习设置.md 配置 寻源后端（推荐 agy 或 claude）', '➡️ 我知道当前后端无原生搜索，仍继续生成清单（后续由本地脚本验真）'],
+      ['cancel', 'go'], false, `当前寻源后端 ${scout.label} 没有原生实时搜索索引，容易出现旧链接`,
+    );
+    if (go !== 'go') return;
+  }
+  const roadmap = await app.vault.adapter.read(rel('路线图.md')).catch(() => '');
+  const mods = parseRoadmapModules(roadmap);
+  let targetModule = '', moduleSection = '';
+  if (mods.length) {
+    const progress = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+    const rows = parseProgressRows(progress);
+    const nextRow = rows.find((r) => r.status === '未开始' && r.no !== null);
+    const nextStr = nextRow ? String(nextRow.no).padStart(2, '0') : '';
+    const ordered = [...mods].sort((a, b) => (b.lessons.includes(nextStr) ? 1 : 0) - (a.lessons.includes(nextStr) ? 1 : 0));
+    const picked = await tp.system.suggester(
+      ordered.map((m) => `${m.lessons.includes(nextStr) ? '⭐ ' : ''}${m.title}${m.lessons.length ? `（第 ${m.lessons[0]}～${m.lessons[m.lessons.length - 1]} 课）` : ''}`),
+      ordered, false, '为哪个模块探路寻源？',
+    );
+    if (!picked) return;
+    targetModule = picked.title;
+    moduleSection = picked.section;
+  } else {
+    const mName = await tp.system.prompt('要为哪个主题/模块探路寻源？（例如：模块二 磁盘与进程）', '');
+    if (!mName || !mName.trim()) return;
+    targetModule = mName.trim();
+  }
+  return perform('scoutRefs', null, { targetModule, moduleSection });
+}
 
 // ---------- ▶ 继续学习：脚本判断下一步，学习者只管学 ----------
 // 顺序就是学习流程的依赖关系：准备 → 路线图 / 导入 → （隔太久先接上）→ 没做完的测验 → 到期复习 → 正在学的那一课 → 新的一课。
@@ -2266,7 +2517,9 @@ async function study(tp, presetAction) {
         [window.__studySession ? '⏹ 结束学习会话' : '⏱ 学习会话（beta：自动推进 3 步）', window.__studySession ? 'sessionEnd' : 'session'],
         ['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
       if (skill) more.push([await app.vault.adapter.exists(rel('路线图.md')) ? '🧭 重新生成路线图' : '🧭 生成路线图', 'roadmap']);
-      more.push(['📊 打开进度表', 'progress'], [`🔧 重新升级本项目到 ${VERSION}（一般不用，会自动升级）`, 'upgrade'], ['📥 导入书籍（EPUB / PDF → 按章 Markdown，在终端里完成）', 'import'],
+      more.push(['📊 打开进度表', 'progress'], [`🔧 重新升级本项目到 ${VERSION}（一般不用，会自动升级）`, 'upgrade'],
+        ['📚 模块探路寻源与抓取（按模块备好离线双轨参考资料）', 'refs'],
+        ['📥 导入书籍（EPUB / PDF → 按章 Markdown，在终端里完成）', 'import'],
         ['🆕 新建学习项目', 'new'], ['🔀 切换学习项目', 'switch'], ['🩺 体检本项目（进度对不上、批改中断、空标题、表格拆坏）', 'health'], [`💻 打开终端里的 ${AI.terminalName(S)}`, 'terminal'], ['🛠 待修清单（工具问题，有空再处理）', 'fixlist']);
       const a = await tp.system.suggester(more.map((i) => i[0]), more.map((i) => i[1]), false, '更多操作（Esc 取消）');
       return a ? perform(a, target) : undefined;
@@ -2274,6 +2527,7 @@ async function study(tp, presetAction) {
     if (action === 'terminal') { if (tp.user && tp.user.open_claude) return tp.user.open_claude(tp); new Notice('找不到 open_claude 脚本'); return; }
     if (action === 'fixlist') { await openFixList(app); return; }
     if (action === 'import') return importBook(tp, app, Notice, projectDir);
+    if (action === 'refs') return refsMenu(tp, app, Notice, ctx, perform);
     if (action === 'progress') { const p = app.vault.getAbstractFileByPath(rel('进度.md')); if (p) await app.workspace.getLeaf(true).openFile(p); else new Notice('找不到 进度.md'); return; }
     if (action === 'panel') { const f = await writeFile(app, rel('学习面板.md'), await buildPanelMd(app, ctx)); await app.workspace.getLeaf(true).openFile(f); return; }
     if (action === 'new') return newProject(tp, app, Notice);
@@ -2292,7 +2546,14 @@ async function study(tp, presetAction) {
 
     // 前置检查：前一步没完成就开始后一步，会把错误带下去
     if (action === 'roadmap' && !(await gate(tp, app, Notice, ctx, 'roadmap'))) return;
-    if (action === 'next' && !(await gate(tp, app, Notice, ctx, 'next', { gapDays: opt.fromContinue ? 0 : gapDays }))) return;
+    if (action === 'next') {
+      if (!(await gate(tp, app, Notice, ctx, 'next', { gapDays: opt.fromContinue ? 0 : gapDays }))) return;
+      ctx.boundRefsText = await loadBoundRefs(app, projectDir, ctx.unitNo).catch(() => '');
+    }
+    if (action === 'scoutRefs') {
+      ctx.targetModule = opt.targetModule || '';
+      ctx.moduleSection = opt.moduleSection || '';
+    }
     if (action === 'review') {
       if (!isChapter) { new Notice('请先打开要检查的章节笔记'); return; }
       const no = (file.basename.match(/^(\d+)/) || [])[1];
@@ -2540,13 +2801,21 @@ async function runAction(app, Notice, tp, action, ctx, file) {
     const f = app.vault.getAbstractFileByPath(ctx.projectDir && p.startsWith(ctx.projectDir + '/') ? p : rel(p));
     if (f) await app.workspace.getLeaf(true).openFile(f);
   };
-  const waitNotice = S.backend === 'agy' ? null : new Notice(`⏳ ${S.ai} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
+  const scout = action === 'scoutRefs' && AI.resolveScoutSettings ? AI.resolveScoutSettings(S) : null;
+  const runSettings = scout ? scout.settings : S;
+  const runLabel = scout ? scout.label : S.ai;
+  const waitNotice = runSettings.backend === 'agy' ? null : new Notice(`⏳ ${runLabel} 正在${LABELS[action]}…（可以继续看别的笔记）`, 0);
   const readOnly = action === 'today' || action === 'map' || action === 'resume';
   let out;
   const started = Date.now();
   try {
     if (!readOnly) snapshot(app);
-    out = await runClaude(ACTIONS[action](ctx), cwd, { edit: !readOnly, minutes: 25, progressTitle: `${S.ai} · ${LABELS[action]}` });
+    out = await AI.run(runSettings, ACTIONS[action](ctx), cwd, {
+      edit: !readOnly,
+      minutes: action === 'scoutRefs' ? 15 : 25,
+      model: scout ? scout.model : '',
+      progressTitle: `${runLabel} · ${LABELS[action]}`,
+    });
   } catch (e) {
     if (waitNotice) waitNotice.hide();
     const fb = FALLBACK[action] ? FALLBACK[action](ctx) : '稍后再试一次';
@@ -2624,6 +2893,11 @@ async function runAction(app, Notice, tp, action, ctx, file) {
   }
 
   await log(app, ctx, LABELS[action], body);
+  if (action === 'scoutRefs') {
+    new Notice('✅ 探路清单已写入 资料/参考/清单.json，正在自动执行本地 0-Token 抓取与体检…', 6000);
+    await runFetchRefs(app, Notice, ctx, { module: ctx.targetModule || '' });
+    return;
+  }
   new Notice(`✅ ${LABELS[action]}完成` + (body ? '：' + body.split('\n')[0].slice(0, 60) : ''), 8000);
   if (ctl.OPEN) await open(ctl.OPEN);
   else if (action === 'sync' || action === 'message') await open('助手消息.md');
@@ -2778,7 +3052,7 @@ async function upgradeProject(app, Notice, projectDir, claudeMd, skill, quiet) {
   await writeFile(app, rel('CLAUDE.旧版备份.txt'), claudeMd);
   let next = buildClaudeMdFromAbout({ name, skill, about: m[0], projectDir });
   // 保留你自己加进「核心原则」的条目（例如给 AI 的讲课偏好），同时过滤掉旧版本自带的内置原则，防止升级后新旧内置原则重复并存
-  const BUILTIN_PRINCIPLE_RE = /^- (动脑的部分（|每课优先产出项目增量：|讲课顺序[：与]|出题纪律（|除非我明确要求，|我卡住时，|读前问题下面我会先写|测验时我会给每个回答标|实操渐撤与安全边界：|如果 `资料\/` 里有参考书：|讲义里的命令和配置必须准确：)/;
+  const BUILTIN_PRINCIPLE_RE = /^- (动脑的部分（|每课优先产出项目增量：|讲课顺序[：与]|出题纪律（|除非我明确要求，|我卡住时，|读前问题下面我会先写|测验时我会给每个回答标|实操渐撤与安全边界：|如果 `资料\/` 里有参考书：|讲义里的命令和配置必须准确：|双轨资料源与准确性纪律：)/;
   const principles = (t) => ((t.replace(/\r/g, '').match(/## 核心原则\n([\s\S]*?)(?=\n## )/) || [])[1] || '').split('\n').filter((l) => /^- /.test(l));
   const fresh = new Set(principles(next));
   const mine = principles(claudeMd).filter((l) => !fresh.has(l) && !BUILTIN_PRINCIPLE_RE.test(l));

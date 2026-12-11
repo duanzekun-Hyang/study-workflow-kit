@@ -37,6 +37,8 @@ const AI_KEYS = {
   agy路径: ['agyPath', 'agy'],
   agy模型: ['agyModel', 'gemini-4-neon-medium'],
   agy快速模型: ['agyFastModel', 'gemini-4-neon-low'],
+  寻源后端: ['scoutBackend', ''],
+  寻源模型: ['scoutModel', ''],
 };
 const AI_HELP = [
   '- **AI后端**：claude / codex / deepseek / dsh / agy 五选一，改完立即生效（不用重启 Obsidian）',
@@ -49,6 +51,7 @@ const AI_HELP = [
   '- **dsh路径**：DeepSeek Harness 命令行（`dsh.cmd`）的位置；留 `dsh` 表示在 PATH 里找（`where.exe dsh` 可查）。dsh 后端用一次性的 `dsh headless`，需要 DEEPSEEK_API_KEY 环境变量（和 deepseek 后端共用同一个变量）',
   '- **agy路径**：Antigravity CLI（`agy.exe`）的位置；留 `agy` 表示在 PATH 里找（`where.exe agy` 可查），找不到会自动试常见安装位置',
   '- **agy模型 / agy快速模型**：默认 `gemini-4-neon-medium` / `gemini-4-neon-low`（运行 `agy models` 查看可用模型）；快速模型用于划线提问等轻任务',
+  '- **寻源后端 / 寻源模型**：用于「📚 模块探路寻源」。留空＝当前后端支持原生实时搜索（agy / claude / codex）就直接用，若当前是 deepseek / dsh 则自动借用本机已安装的 agy 或 claude，无需来回改 AI后端',
 ].join('\n');
 
 function readAISettings(fm) {
@@ -64,6 +67,25 @@ function readAISettings(fm) {
 
 const label = (s) => BACKENDS[s.backend].label;
 const terminalName = (s) => BACKENDS[s.backend].terminal;
+const NATIVE_SEARCH_BACKENDS = new Set(['agy', 'claude', 'codex']);
+const hasNativeSearch = (backend) => NATIVE_SEARCH_BACKENDS.has(String(backend || '').toLowerCase());
+
+/** 为「模块探路寻源」解析实际使用的后端配置：优先使用 寻源后端；留空且当前后端无原生搜索时自动借用本机已安装的强搜索后端。 */
+function resolveScoutSettings(s) {
+  const explicit = String(s.scoutBackend || '').toLowerCase().trim();
+  let chosen = explicit && BACKENDS[explicit] ? explicit : s.backend;
+  let autoSwitched = false;
+  if (!explicit && !hasNativeSearch(chosen)) {
+    for (const cand of ['agy', 'claude']) {
+      const test = { ...s, backend: cand };
+      if (!resolveProgram(test)) { chosen = cand; autoSwitched = true; break; }
+    }
+  }
+  const scout = { ...s, backend: chosen };
+  const model = String(s.scoutModel || '').trim();
+  const nativeSearch = hasNativeSearch(chosen);
+  return { settings: scout, model, nativeSearch, autoSwitched, label: label(scout) };
+}
 const FAST = /^(haiku|claude-haiku.*)$/i;
 const CLAUDE_ALIAS = /^(haiku|sonnet|opus|claude-.*)$/i;
 
@@ -630,5 +652,5 @@ function terminalLauncher(s) {
 
 // Templater 要求 Scripts 文件夹里每个文件都导出函数，所以导出一个函数并把工具挂在上面
 function lib_ai() { return 'lib_ai 是学习工作流的内部模块，不用直接调用'; }
-Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, cleanOutput, quotaError, fixTablePipes, parseAgyEventLine, createProgressBox });
+Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, hasNativeSearch, resolveScoutSettings, cleanOutput, quotaError, fixTablePipes, parseAgyEventLine, createProgressBox });
 module.exports = lib_ai;
