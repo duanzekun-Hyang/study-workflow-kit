@@ -62,6 +62,24 @@ if (Test-Path -LiteralPath $PluginSrc) {
   }
 }
 
+# 同步学习模式氛围 CSS 代码片段（study-mode.css）并在 appearance.json 中启用
+$SnippetSrc = Join-Path $Src '样式\study-mode.css'
+$SnippetDir = Join-Path $Vault '.obsidian\snippets'
+if (Test-Path -LiteralPath $SnippetSrc) {
+  New-Item -ItemType Directory -Force -Path $SnippetDir | Out-Null
+  Copy-Item -LiteralPath $SnippetSrc -Destination (Join-Path $SnippetDir 'study-mode.css') -Force
+  $AppJsonPath = Join-Path $Vault '.obsidian\appearance.json'
+  if (Test-Path -LiteralPath $AppJsonPath) {
+    try {
+      $appObj = Get-Content -LiteralPath $AppJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($null -eq $appObj.enabledCssSnippets) { $appObj | Add-Member -NotePropertyName enabledCssSnippets -NotePropertyValue @('study-mode') -Force }
+      elseif ($appObj.enabledCssSnippets -notcontains 'study-mode') { $appObj.enabledCssSnippets = @($appObj.enabledCssSnippets) + 'study-mode' }
+      [IO.File]::WriteAllText($AppJsonPath, ($appObj | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+    } catch {}
+  }
+  Write-Host '  ✓ 样式片段 study-mode.css（可在「设置 → 外观 → CSS 代码片段」一键开关）'
+}
+
 # Claude Code 的 /study-book 技能（Claude 和 DeepSeek 后端在终端里可用；Codex 用「学习工作流指令/导入书籍.md」）
 $Skill = Join-Path $env:USERPROFILE '.claude\skills\study-book'
 Copy-Folder (Join-Path $Root 'claude\skills\study-book') $Skill

@@ -1,7 +1,7 @@
 {
   "id": "study-panel",
   "name": "学习面板",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.4.0",
   "description": "学习工作流增强插件：记忆每个页面阅读进度（切页不回顶部）、页顶吸顶章节/任务定位与目录跳转、右侧边栏学习面板。",
   "author": "study-workflow-kit",

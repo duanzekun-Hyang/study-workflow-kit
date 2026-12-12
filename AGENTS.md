@@ -15,7 +15,9 @@ Obsidian 里用 AI 学习的那套「软件」。和笔记库**是两个仓库**
 |---|---|
 | `vault/` | 装进 Obsidian 库根的文件：`Scripts/`（Templater 用户脚本）、`Templates/`、`学习工作流指令/`、使用说明 |
 | `vault/Scripts/lib_ai.js` | **AI 后端适配层**：读库根 `学习设置.md` 的 frontmatter，决定用哪个后端、怎么拼命令行 |
-| `vault/Scripts/lib_study.js` | 学习助手主体：菜单动作、提示词模板（`ACTIONS`）、进度/复习/卡片计算、离线双轨参考确定性喂料、表格 `\|` 兜底 |
+| `vault/Scripts/lib_core.js` | **纯函数核心层**：模式判断、进度结算、到期复习、蓝图解析、`decideNext` 决策逻辑（无 Obsidian 依赖，由 `tests/core.test.js` 覆盖） |
+| `vault/Scripts/lib_study.js` | 学习助手主体：菜单动作、提示词模板（`ACTIONS`）、卡片/校准 UI、离线双轨参考确定性喂料、表格 `\|` 兜底 |
+| `vault/样式/study-mode.css` | Obsidian 模式氛围样式片段（读书暖纸衬线 vs 技能冷青终端），由 `install.ps1` 同步至 `.obsidian/snippets/` |
 | `vault/Scripts/fetch_refs.py` | 本地 0-Token 三引擎参考资料抓取与 4 项质量体检脚本（Git sparse / BS4+Pandoc / Trafilatura / PDF 软链接） |
 | `vault/Scripts/ask_claude.js` | 划线提问：选中文字 → 选提问方式 → 后台回答 → 写进 `问答/` |
 | `claude/skills/study-book/` | Claude Code 的 `/study-book` 技能（装到 `%USERPROFILE%\.claude\skills\`） |
@@ -25,6 +27,8 @@ Obsidian 里用 AI 学习的那套「软件」。和笔记库**是两个仓库**
 | `VERSION` / `CHANGELOG.md` | 版本号与更新记录 |
 
 ## 五个 AI 后端
+
+**一级主力后端**：`agy`（Gemini）。新特性与回归测试优先在 `agy` 上完整实测；`claude`、`codex`、`deepseek`、`dsh` 保持 `lib_ai.js` 接口兼容，不在这 5 个后端上平均用力，也不新增第 6 个后端。
 
 `lib_ai.js` 的 `BACKENDS`：`claude`（Claude Code）、`codex`（Codex CLI）、`deepseek`（Claude Code 程序 + DeepSeek 的 Anthropic 兼容接口）、`dsh`（DeepSeek Harness 的 `dsh headless` 单次任务模式）、`agy`（Antigravity CLI，支持 Gemini 4 Neon 等模型）。
 

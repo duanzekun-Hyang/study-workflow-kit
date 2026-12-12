@@ -39,6 +39,8 @@ const MODES = [
   { label: '📝 给我一个完整例题', name: '例题示范',
     ask: '请围绕这段内容给一个完整的例题示范：题目（或操作场景）、逐步过程、每一步的理由；最后给一道类似的练习题（不给答案）。' },
   { label: '❓ 自由提问…', name: '自由提问', ask: null },
+  { label: '🖊 记批注（不调 AI，0 延迟写入本章记录）', name: '记批注', localMode: 'note', promptTip: '写一句你的想法、疑问或触动：' },
+  { label: '🃏 提炼成卡片（不调 AI，写入待审卡库）', name: '制卡片', localMode: 'card' },
 ];
 
 function findProjectDir(app, startDir) {
@@ -152,6 +154,55 @@ async function ask_claude(tp) {
   const idx = await tp.system.suggester(MODES.map((m) => m.label), MODES.map((_, i) => i), false, '选择提问方式（Esc 取消）');
   if (idx === null || idx === undefined) return selection;
   const mode = MODES[idx];
+
+  if (mode.localMode) {
+    const projectDir = findProjectDir(app, tp.file.folder(true));
+    if (projectDir === null) { new Notice('请先在学习项目内使用该功能'); return selection; }
+    const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+    const sourcePath = tp.file.path(true).replace(/\.md$/i, '');
+    if (mode.localMode === 'note') {
+      const thought = await tp.system.prompt(mode.promptTip || '写一句批注：', '', false, true);
+      if (!thought || !thought.trim()) return selection;
+      let target = tp.file.path(true).startsWith(rel('章节/')) ? app.vault.getAbstractFileByPath(tp.file.path(true)) : null;
+      if (!target) {
+        const baseRaw = sourcePath.replace(/-双语$/, '');
+        const chs = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(rel('章节/')))
+          .sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
+        target = chs.find((f) => {
+          const s = String(((app.metadataCache.getFileCache(f) || {}).frontmatter || {}).source || '');
+          return s.includes(baseRaw) || s.includes(sourcePath);
+        }) || chs[0] || null;
+      }
+      if (!target) { new Notice('找不到对应的章节笔记，请先生成本章学习笔记'); return selection; }
+      const entry = `\n> ${selection.split('\n').join('\n> ')}\n- 💡 ${thought.trim()}（[[${sourcePath}]] · ${tp.date.now('MM-DD HH:mm')}）\n`;
+      await app.vault.process(target, (c) => {
+        if (/^## 阅读过程记录/m.test(c)) {
+          return c.replace(/(^## 阅读过程记录[^\n]*\n(?:%%[\s\S]*?%%\n)?)/m, `$1${entry}`);
+        }
+        if (/^## 我的总结/m.test(c)) {
+          return c.replace(/^## 我的总结/m, `## 阅读过程记录\n${entry}\n## 我的总结`);
+        }
+        return c.trimEnd() + `\n\n## 阅读过程记录\n${entry}`;
+      });
+      new Notice(`🖊 已写入 [[${target.basename}]] 的「阅读过程记录」`, 5000);
+      return selection;
+    }
+    if (mode.localMode === 'card') {
+      const q = await tp.system.prompt('卡片正面（问题，尽量只问一个点）：', selection.slice(0, 80).replace(/\s+/g, ' '), false, true);
+      if (!q || !q.trim()) return selection;
+      const a = await tp.system.prompt('卡片背面（答案，一句话说完）：', '', false, true);
+      if (!a || !a.trim()) return selection;
+      const one = (s) => s.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+      const draftPath = rel('卡片/待审.md');
+      if (!app.vault.getAbstractFileByPath(rel('卡片'))) await app.vault.createFolder(rel('卡片'));
+      let df = app.vault.getAbstractFileByPath(draftPath);
+      if (!df) df = await app.vault.create(draftPath, '# 待审卡片\n\n');
+      await app.vault.process(df, (c) => `${c.trimEnd()}\n${one(q)}::${one(a)}\n`);
+      new Notice('🃏 已加入「卡片/待审.md」，稍后可审卡入库', 5000);
+      return selection;
+    }
+  }
+
   let question = mode.ask;
   if (!question) {
     const input = await tp.system.prompt(mode.promptTip || '想问什么？', '', false, true);

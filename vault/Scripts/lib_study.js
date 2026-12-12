@@ -14,6 +14,27 @@ const { Buffer } = require('buffer');
 // 个人设置在库根目录的「学习设置.md」（第一次运行时自动生成，升级套件不会覆盖它）
 const SETTINGS_FILE = '学习设置.md';
 const os = require('os');
+let CORE = null;
+let JUDGE, JUDGE_SCORE, isNone, isEmpty, notShellEnv, addDays, daysBetween, fmtScore,
+  parseFrontmatter, getMode, isSkillMode, getBookMeta, extractRubric, judgeOf,
+  parseQuizResults, scoreOf, parseEndSections, settleProgressText, parseProgressRows,
+  parseBlueprintRows, targetUnitNo, dueReviews, summaryWritten, decideNext;
+function loadCore(app) {
+  const tpl = app && app.plugins && app.plugins.plugins && app.plugins.plugins['templater-obsidian'];
+  const folder = (tpl && tpl.settings && tpl.settings.user_scripts_folder) || 'Scripts';
+  const base = app && app.vault && app.vault.adapter ? app.vault.adapter.getBasePath() : null;
+  const file = base ? path.join(base, folder, 'lib_core.js') : path.join(__dirname, 'lib_core.js');
+  try { delete require.cache[require.resolve(file)]; } catch (_) {}
+  CORE = require(file);
+  ({
+    JUDGE, JUDGE_SCORE, isNone, isEmpty, notShellEnv, addDays, daysBetween, fmtScore,
+    parseFrontmatter, getMode, isSkillMode, getBookMeta, extractRubric, judgeOf,
+    parseQuizResults, scoreOf, parseEndSections, settleProgressText, parseProgressRows,
+    parseBlueprintRows, targetUnitNo, dueReviews, summaryWritten, decideNext,
+  } = CORE);
+  return CORE;
+}
+if (typeof __dirname !== 'undefined') { try { loadCore(null); } catch (_) {} }
 const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '', checkShell: 'bash', reviewCap: 6, resumeDays: 3, auditBatch: 8, lastProject: '' };
 const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost', 每日复习上限: 'reviewCap', 中断提醒天数: 'resumeDays', 审卡每批: 'auditBatch', 上次项目: 'lastProject' };
 const S = { ...DEFAULTS };
@@ -44,6 +65,7 @@ function normCheckMode(v) {
 }
 const yamlLine = (k, v) => `${k}: ${typeof v === 'string' ? JSON.stringify(v) : v}`;
 async function loadSettings(app) {
+  loadCore(app);
   AI = loadAI(app);
   const all = [...Object.entries(AI.AI_KEYS).map(([k, [, d]]) => [k, d]), ...Object.entries(KEYS).map(([k, v]) => [k, DEFAULTS[v]])];
   let f = app.vault.getAbstractFileByPath(SETTINGS_FILE);
@@ -69,8 +91,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.12.1';
-const isSkillMode = (claudeMd) => /^-\s*学习方式[：:]\s*技能模式/m.test(String(claudeMd || ''));
+const VERSION = 'v3.14.0';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -256,19 +277,6 @@ async function writeRubrics(app, quizPath, obj) {
   const p = rubricPath(quizPath); const dir = p.slice(0, p.lastIndexOf('/'));
   if (!(await app.vault.adapter.exists(dir))) await app.vault.adapter.mkdir(dir);
   await app.vault.adapter.write(p, JSON.stringify(obj, null, 1));
-}
-const RUBRIC_RE = /\n*(?:>\s*)?【得分点】[^\n]*\n([\s\S]*?)(?:\n(?:>\s*)?【\/得分点】[^\n]*|(?=\n\*\*我的回答)|\s*$)/g;
-function extractRubric(qText, fallbackNo) {
-  const raw = String(qText || '');
-  const hm = raw.match(/^## 第\s*(\d+)\s*题/m);
-  const qno = hm ? String(Number(hm[1])) : String(fallbackNo || '');
-  const found = [];
-  const clean = raw.replace(RUBRIC_RE, (_, inner) => {
-    const txt = String(inner || '').split('\n').map((l) => l.replace(/^\s*>\s?/, '').trim()).filter(Boolean).join('\n');
-    if (txt) found.push(txt);
-    return '\n';
-  }).replace(/\n{3,}/g, '\n\n').trim();
-  return { clean, qno, rubric: found.join('\n').trim() };
 }
 function sliceQuestion(content, qno) {
   const text = String(content || '').replace(/\r/g, '');
@@ -695,99 +703,7 @@ async function updateCalibration(app, projectDir) {
 
 // ---------- 测验结算：数字由脚本算，AI 只写薄弱点和卡片草稿（v3.6） ----------
 // 以前得分、复习日期、状态都由 AI 在「结束时」写进 进度.md，AI 一出错（例如提前结束）数据就悄悄坏掉。
-// 现在：每题的判定从批改反馈框的类型（success / warning / failure）读出，把握从「把握：x/5」读出，全部由脚本记账和结算。
-const JUDGE = { success: '✅', warning: '⚠️', failure: '❌' };
-const JUDGE_SCORE = { '✅': 1, '⚠️': 0.5, '❌': 0 };
-const addDays = (d, n) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
-const fmtScore = (x) => (Number.isInteger(x) ? String(x) : x.toFixed(1).replace(/\.0$/, ''));
-// 批改输出里第一个判定框
-function judgeOf(text) {
-  const m = String(text || '').match(/^>\s*\[!(success|warning|failure)\]/m);
-  return m ? JUDGE[m[1]] : null;
-}
-// 从测验文件内容读出每道题的判定和把握（只看「## 第 N 题」各段里最后一次判定，答到一半「卡住了」后补答的以最后为准）
-function parseQuizResults(content) {
-  const text = String(content || '').replace(/\r/g, '');
-  const heads = [...text.matchAll(/^## 第\s*(\d+)\s*题/gm)];
-  const out = [];
-  heads.forEach((h, i) => {
-    const sec = text.slice(h.index, i + 1 < heads.length ? heads[i + 1].index : undefined).split(/^## 测验总结/m)[0];
-    const js = [...sec.matchAll(/^>\s*\[!(success|warning|failure)\]/gm)];
-    if (!js.length) return;
-    const cs = [...sec.matchAll(/^把握：([1-5])\/5\s*$/gm)];
-    out.push({ q: Number(h[1]), judge: JUDGE[js[js.length - 1][1]], conf: cs.length ? Number(cs[cs.length - 1][1]) : null });
-  });
-  return out;
-}
-function scoreOf(results) {
-  const total = results.length;
-  const got = results.reduce((a, r) => a + (JUDGE_SCORE[r.judge] || 0), 0);
-  return { got, total, text: `${fmtScore(got)}/${total}` };
-}
-// AI 在结束时输出的固定小标题：### 暴露的薄弱点 / ### 已巩固 / ### 卡片草稿（每行一条）
-function parseEndSections(body) {
-  const text = String(body || '').replace(/\r/g, '');
-  const sec = (name) => {
-    const m = text.match(new RegExp(`^###\\s*${name}[^\\n]*\\n([\\s\\S]*?)(?=^#{1,3}\\s|^STATUS|$(?![\\s\\S]))`, 'm'));
-    return m ? m[1].split('\n').map((l) => l.replace(/^\s*[-*]\s+/, '').trim()).filter((l) => l && !/^[（(]?(无|没有)[）)]?$/.test(l) && !/^[（(]/.test(l)) : [];
-  };
-  const head = text.search(/^## 测验总结/m);
-  return {
-    feedback: (head === -1 ? text : text.slice(0, head)).trim(),
-    weak: sec('暴露的薄弱点'),
-    solid: sec('已巩固'),
-    cards: sec('卡片草稿').filter((l) => l.includes('::')).map((l) => l.replace(/<br>/g, ' ')),
-  };
-}
-const cellsOf = (line) => line.split('|');
-// 进度表某一行：读后测验 → 已测验 + 学习日期 + D+1/D+3/D+7 + 得分；复习 → 对应日期加 ✅，过期才做的从今天重算后面的日期
-function settleProgressText(progress, o) {
-  const lines = String(progress || '').split('\n');
-  const norm = (s) => String(s || '').replace(/\.md$/, '').trim();
-  const rowIdx = (link) => lines.findIndex((l) => /^\|\s*\[\[/.test(l) && norm((l.match(/\[\[([^\]|]+)/) || [])[1]) === norm(link));
-  const changed = [];
-  // 旧版进度表是 7 列（没有 D+14）：就地补一列，原来的得分移到最后一列
-  const c10 = (c) => { if (c.length === 9) c.splice(7, 0, '  '); while (c.length < 10) c.splice(c.length - 1, 0, ' '); return c; };
-  if (o.kind === '读后') {
-    const i = rowIdx(o.chapter);
-    if (i !== -1) {
-      const c = c10(cellsOf(lines[i]));
-      c[2] = ' 已测验 '; c[3] = ` ${o.today} `; c[4] = ` ${addDays(o.today, 1)} `; c[5] = ` ${addDays(o.today, 3)} `; c[6] = ` ${addDays(o.today, 7)} `; c[7] = ` ${addDays(o.today, 14)} `; c[8] = ` ${o.score} `;
-      lines[i] = c.join('|'); changed.push(o.chapter);
-    }
-  } else {
-    const col = { 'D+1': 4, 'D+3': 5, 'D+7': 6, 'D+14': 7 };
-    const gap = { 4: 0, 5: 2, 6: 4, 7: 7 };   // 和前一次复习的间隔：D+1→D+3 两天，D+3→D+7 四天，D+7→D+14 七天
-    for (const r of o.review || []) {
-      const i = rowIdx(r.link); const k = col[r.which];
-      if (i === -1 || !k) continue;
-      const c = c10(cellsOf(lines[i]));
-      const cur = (c[k] || '').trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(cur)) continue;   // 已经打过 ✅ 或者没有日期
-      c[k] = ` ${cur} ✅ `;
-      if (cur < o.today) { let base = o.today; for (let j = k + 1; j <= 7; j++) { base = addDays(base, gap[j]); c[j] = ` ${base} `; } }
-      const done = [4, 5, 6, 7].every((j) => /✅/.test(c[j] || ''));
-      c[2] = done && !(o.weak || []).length ? ' 已掌握 ' : ' 复习中 ';
-      lines[i] = c.join('|'); changed.push(r.link);
-    }
-  }
-  let text = lines.join('\n');
-  // 薄弱点：新增的追加到表格末尾；已巩固的改状态
-  const wk = text.match(/## 薄弱点\n(?:[^|\n#][^\n]*\n|\n)*(\|[^\n]*\n\|[-| ]+\|\n(?:\|[^\n]*\n?)*)/);
-  if (wk) {
-    let table = wk[1].replace(/\n?$/, '\n');
-    for (const s of o.solid || []) {
-      table = table.split('\n').map((l) => (/^\|/.test(l) && l.includes(s.slice(0, 20)) ? l.replace(/\|\s*待巩固\s*\|\s*$/, '| 已巩固 |') : l)).join('\n');
-    }
-    for (const w of o.weak || []) {
-      const t = w.replace(/\|/g, '/');
-      if (table.includes(t.slice(0, 20))) continue;
-      table += `| ${t} | [[${norm(o.quiz)}]] | ${o.today} | 待巩固 |\n`;
-    }
-    text = text.replace(wk[1], () => table);
-  }
-  return { text, changed };
-}
+// 现在：每题的判定从批改反馈框的类型（success / warning / failure）读出，把握从「把握：x/5」读出，全部由脚本记账和结算（纯函数见 lib_core.js）。
 
 // 旧版进度表（7 列，没有 D+14）：补一列表头和空单元格，旧数据原样保留
 async function addD14Column(app, projectDir) {
@@ -1042,10 +958,6 @@ const PROBE_BEGIN = '=====STUDY-ENV-BEGIN=====';
 const PROBE_END = '=====STUDY-ENV-END=====';
 const PROBE_START = '<!-- 环境探测结果 -->';
 const PROBE_STOP = '<!-- 环境探测结果结束 -->';
-const isNone = (v) => /^(无|没有|不需要|none|-)?$/i.test(String(v || '').trim()) && String(v || '').trim() !== '';
-const isEmpty = (v) => !String(v === undefined || v === null ? '' : v).trim();
-const notShellEnv = (shell) => /powershell|pwsh|cmd/i.test(String(shell || ''));
-
 function buildPrepMd({ name, kind }) {
   const skill = kind === 'skill';
   const fm = {
@@ -1110,21 +1022,6 @@ ${items.join('\n')}
 `;
 }
 
-function parseFrontmatter(text) {
-  const m = String(text || '').replace(/\r/g, '').match(/^---\n([\s\S]*?)\n---/);
-  const fm = {};
-  if (!m) return fm;
-  for (const line of m[1].split('\n')) {
-    const kv = line.match(/^([^:#\s][^:]*):\s*(.*)$/);
-    if (!kv) continue;
-    let v = kv[2].trim();
-    if (/^".*"$/.test(v)) { try { v = JSON.parse(v); } catch (_) { v = v.slice(1, -1); } }
-    else if (/^'.*'$/.test(v)) v = v.slice(1, -1).replace(/''/g, "'");
-    fm[kv[1].trim()] = v;
-  }
-  return fm;
-}
-
 // 准备清单：- [ ] / - [x]；「第 NN 课前 / 章前」= 开始第 NN 课前要完成；没写 = 开始第一课前；「可选」不拦
 function parsePrepItems(text) {
   return String(text || '').replace(/\r/g, '').split('\n').map((l) => l.match(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/)).filter(Boolean)
@@ -1148,30 +1045,6 @@ function envLine(prep) {
   if (isNone(f.练习环境)) return '练习环境：无（纯阅读，不需要动手操作）。以 准备.md 为准。';
   const v = (k) => (isEmpty(f[k]) ? '（未填）' : f[k]);
   return `练习环境（以 准备.md「环境档案」为准）：${v('练习环境')}；访问方式：${v('访问方式')}；终端 shell：${v('终端shell')}；系统：${v('系统')}；验收方式：${v('验收方式') === '（未填）' ? '用学习设置里的默认值' : f.验收方式}；验收解释器：${f.验收解释器 || 'bash'}；AI 能否直接访问：${v('AI能否直接访问')}。`;
-}
-
-// 进度表的每一行：[[链接]] | 状态 | ...
-function parseProgressRows(text) {
-  const rows = [];
-  const re = /^\|\s*\[\[([^\]|]+)\]\]\s*\|\s*([^|]*?)\s*\|/gm; let m;
-  while ((m = re.exec(String(text || '')))) {
-    const base = m[1].split('/').pop();
-    const no = (base.match(/^(\d+)/) || [])[1];
-    rows.push({ link: m[1], status: m[2].trim(), no: no ? Number(no) : null, base });
-  }
-  return rows;
-}
-
-// 这次要学的是第几课 / 章：当前打开的是 章节/ 或 资料/（不含 资料/参考/）里以序号开头的笔记就用它，否则取进度表里第一个「未开始」
-function targetUnitNo(projectDir, filePath, rows) {
-  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
-  const inBook = filePath && filePath.startsWith(rel('资料/')) && !filePath.startsWith(rel('资料/参考/'));
-  if (filePath && (filePath.startsWith(rel('章节/')) || inBook)) {
-    const n = (filePath.split('/').pop().match(/^(\d+)/) || [])[1];
-    if (n) return Number(n);
-  }
-  const r = rows.find((x) => x.status === '未开始' && x.no !== null);
-  return r ? r.no : (rows.length ? null : 1);
 }
 
 async function checkResultOf(app, projectDir, no) {
@@ -1254,24 +1127,6 @@ async function readiness(app, ctx, stage, opts = {}) {
   }
   return { blocks, warns, unitNo, prep, rows, U };
 }
-
-// ---------- 复习爆仓规则 ----------
-// 到期复习一多，人很容易直接放弃。规则：每天最多复习「每日复习上限」项，最早到期的先做；其余不丢，留到明天接着排。
-// 过期很久的复习做完后，后面的复习日期从完成那天重新算（间隔不能因为拖延被压缩）。
-function dueReviews(progress, today) {
-  const due = [];
-  for (const line of String(progress || '').split('\n').filter((l) => /^\|\s*\[\[/.test(l))) {
-    const cells = line.split('|');
-    const link = (line.match(/\[\[([^\]|]+)\]\]/) || [])[1];
-    const names = ['D+1', 'D+3', 'D+7', 'D+14'];
-    for (let k = 0; k < 4; k++) {
-      const c = (cells[4 + k] || '').trim();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(c) && c <= today) { due.push({ link, date: c, which: names[k] }); break; }   // 每课只取最早没完成的一次
-    }
-  }
-  return due.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-}
-const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
 // ---------- 中断后的恢复入口 ----------
 // 最近一次学习的日期：学习日志里最大的日期，和 测验/ 文件名里的日期（YYYYMMDD）取较晚的
@@ -1499,7 +1354,7 @@ async function ensureProjectBrief(app, projectDir, name, goal, today) {
   return app.vault.create(p, buildProjectBrief({ name, goal, today }));
 }
 
-function buildClaudeMd({ name, kind, intro, projectDir, today, projectGoal }) {
+function buildClaudeMd({ name, kind, intro, projectDir, today, projectGoal, bookProfile, sourceLang, readingLang }) {
   const skill = kind === 'skill';
   const about = `## 关于我和这个项目
 - 学习方式：${skill ? '技能模式（项目驱动：以 项目/任务书.md 为目标，路线图按里程碑组织，每课产出项目增量）' : '读书模式（以 资料/ 里的书或网页为准）'}
@@ -1507,12 +1362,44 @@ function buildClaudeMd({ name, kind, intro, projectDir, today, projectGoal }) {
 ${projectGoal ? `- 项目目标（要做出什么）：${projectGoal}\n` : ''}- 我的介绍（目标、为什么学、已有基础、每天时间）：
 ${intro.split('\n').map((l) => '  > ' + l).join('\n')}
 `;
-  return buildClaudeMdFromAbout({ name, skill, about, projectDir });
+  return buildClaudeMdFromAbout({ name, skill, about, projectDir, bookProfile, sourceLang, readingLang });
 }
 
-function buildClaudeMdFromAbout({ name, skill, about, projectDir }) {
+function buildClaudeMdFromAbout({ name, skill, about, projectDir, bookProfile = 'humanities', sourceLang = '', readingLang = 'zh' }) {
   const P = projectDir;
-  return `# 学习项目：${name}
+  const fmLines = [
+    '---',
+    'type: 学习项目',
+    'schema_version: 2',
+    `mode: ${skill ? 'skill' : 'book'}`,
+    ...(skill ? [] : [
+      `book_profile: ${/^(theory|engineering|humanities)$/.test(bookProfile) ? bookProfile : 'humanities'}`,
+      `source_language: ${JSON.stringify(sourceLang || '')}`,
+      `reading_language: ${readingLang || 'zh'}`,
+    ]),
+    '---',
+    '',
+  ].join('\n');
+  const skillPrinciples = `- 每课优先产出项目增量：动手任务和验收要落到 \`项目/\`（scripts、里程碑、证据），不要只写笔记；讲义开头写清这一课服务的里程碑。
+- 讲课顺序与三分分层：每个新概念先给「生活类比 / 直觉图景」，再讲「为什么存在 + 核心机制因果链」（凡是要考的机制必须在正文讲透，不能只留结论），每个主要小节末放一个折叠的 \`> [!question]- ⏸ 停一下自测\`；**禁止在讲义开头提前把末尾的全套实操步骤抄一遍**；版本差异、次要命令速查和历史排错记录一律收进文末默认折叠的「排障与扩展附录」。`;
+  const bookPrinciples = `- 伴读原则：以原书为准，不替我读书；读前只提问题引导猜测，读后对照我的猜测与总结找理解断层；引用原文用 [[完整路径#标题]]；有「双语对照」文件时优先对照它出题与讲解。`;
+  const teachingSpec = skill
+    ? `## 教学规范
+> 讲课、出题、批改必须遵守（完整版见库根目录的 教学规范.md）：
+- 讲解与分层：直觉类比先行，必考机制在正文讲透因果链，不首尾重复全套实操代码；每个核心小节末配 1 个折叠「⏸ 停一下自测」；版本差异、速查表、排错记录一律收进文末折叠附录。
+- 顺序与渐撤：先定目标与前置知识；高危操作给完整规程+预测，安全沙箱练习渐撤挖空促成主动提取；缺前置知识时先补，不直接判没掌握。
+- 出题：严格对应正文已讲透的核心内容；一题一考点（最多 1～2 小问），每题预设 2～3 条【得分点】；按「机制理解→应用/命令→排障/迁移」递进。
+- 批改：严格对照【得分点】判档（全中必判 ✅，拓展放「💡 补充」不扣分）；反馈限 150～250 字，直指推理断环；每道非 ✅ 题最多记 1 条概念级薄弱点并与已有待巩固项语义去重。
+- 双轨参考与准确：重要技术知识以环境实测与轨 A 事实裁决源为准，轨 B 教学源只借讲法与防坑骨架且不突破项目约束；留言处理的报错与误操作记录归档进折叠附录，不打断正文主线；发现旧解释有误主动纠正。
+- 效果：以理解、独立提取和迁移为目标；保留我的主动思考权，鼓励我用自己的话复述与验证。`
+    : `## 教学规范
+> 读书模式下的伴读、出题与批改规范：
+- 分流阅读：按 \`阅读蓝图.md\` 区分「精读 / 略读 / 跳过」，核心章深挖论证与迁移，略读章只做 3 句收获核对，不制造无谓负担。
+- 读前与读中：只看目录与开头导读出读前问题，不剧透正文结论；长章拆成 2～3 个阅读块给出微问题，帮助边读边思考。
+- 出题：严格对照原文核心论点、推导链或边界条件；一题一考点（最多 1～2 小问），每题预设 2～3 条【得分点】；按「机制/论点理解→反例/迁移」递进。
+- 批改：严格对照【得分点】判档（全中必判 ✅，拓展放「💡 补充」不扣分）；反馈限 150～250 字，直指理解断环；每道非 ✅ 题最多记 1 条概念级薄弱点并与已有待巩固项语义去重。
+- 效果：保留我的主动思考权，用我的「我的猜测」「阅读过程记录」「我的总结」作主要对话材料。`;
+  return `${fmLines}# 学习项目：${name}
 
 > 本文件是这个学习项目的说明书（学习工作流 ${VERSION}）。AI 助手（Claude Code / Codex / DeepSeek / DeepSeek Harness / Antigravity 等）每次在本文件夹运行时都会先读它。
 
@@ -1520,9 +1407,9 @@ ${about.trim()}
 
 ## 核心原则
 - 动脑的部分（回忆、解释、做题、${skill ? '动手操作、' : ''}写总结、写卡片）由我完成；你负责${skill ? '编写讲义、实操任务和验收脚本、' : ''}出题、找漏洞、给反馈。
-${skill ? '- 每课优先产出项目增量：动手任务和验收要落到 `项目/`（scripts、里程碑、证据），不要只写笔记；讲义开头写清这一课服务的里程碑。\n' : ''}- 讲课顺序与三分分层：每个新概念先给「生活类比 / 直觉图景」，再讲「为什么存在 + 核心机制因果链」（凡是要考的机制必须在正文讲透，不能只留结论），每个主要小节末放一个折叠的 \`> [!question]- ⏸ 停一下自测\`；**禁止在讲义开头提前把末尾的全套实操步骤抄一遍**；版本差异、次要命令速查和历史排错记录一律收进文末默认折叠的「排障与扩展附录」。
-- 出题纪律（教学与测评对齐 + 预设得分点）：只考正文已讲透的核心机制与高频用法，查手册级细节不闭卷考；每题聚焦 1 个主考点（最多 1～2 小问），并预设 2～3 条【得分点】作为唯一判分标尺；全部得分点意思答对即判 ✅，拓展内容放「💡 补充」绝不扣分。
-- 除非我明确要求，不直接给答案，不替我写总结、实操记录或卡片。
+${skill ? skillPrinciples : bookPrinciples}
+- 出题纪律（教学与测评对齐 + 预设得分点）：只考${skill ? '正文已讲透的核心机制与高频用法' : '原文核心论点、结构与关键例证'}，查手册级细节不闭卷考；每题聚焦 1 个主考点（最多 1～2 小问），并预设 2～3 条【得分点】作为唯一判分标尺；全部得分点意思答对即判 ✅，拓展内容放「💡 补充」绝不扣分。
+- 除非我明确要求，不直接给答案，不替我写总结${skill ? '、实操记录' : ''}或卡片。
 - 我卡住时，先让我写出思路，再给由浅入深的提示。
 - 读前问题下面我会先写「我的猜测」（猜错也没关系），检查总结时帮我对照猜测和读后的理解。
 - 测验时我会给每个回答标「把握 1～5」。把握 ≥4 却答错（❌）的是最危险的薄弱点，记入薄弱点时标「高把握错误」，复习时优先考；每道非 ✅ 题最多提炼 1 条概念级薄弱点并与已有待巩固项去重。
@@ -1530,41 +1417,32 @@ ${skill ? `- 实操渐撤与安全边界：高危系统变更（如可能锁死�
 - 如果 \`资料/\` 里有参考书：规划路线图和编写讲义时以参考书为主要依据，每课注明参考章节，用 [[完整路径#标题]] 链接到原文；先看各书的 \`目录.md\`，用搜索找相关段落，只读需要的部分。参考书之间或与官方文档冲突时，在附录或 \`> [!note]-\` 折叠框说明差异。
 - 双轨资料源与准确性纪律：开课优先读取 \`资料/参考/\` 下绑定本课的离线一手原文（轨 A 事实裁决源 + 环境实测负责参数与版本准确度；轨 B 教学与实践源负责直觉类比、因果拆解与防坑场景，借骨不搬肉）；三者冲突时严格按「本项目环境与验收约束 > 环境实测与轨 A 事实源 > 轨 B 教学源」裁决；严禁引用二手 SEO 聚合博客或编造未核实的链接；会造成破坏的命令用 \`> [!warning]\` 标出；留言处理的报错复盘一律归档进该课「排障与扩展附录」，不插进讲义正文前部。
 ` : ''}
-## 教学规范
-> 讲课、出题、批改必须遵守（完整版见库根目录的 教学规范.md）：
-- 讲解与分层：直觉类比先行，必考机制在正文讲透因果链，不首尾重复全套实操代码；每个核心小节末配 1 个折叠「⏸ 停一下自测」；版本差异、速查表、排错记录一律收进文末折叠附录。
-- 顺序与渐撤：先定目标与前置知识；高危操作给完整规程+预测，安全沙箱练习渐撤挖空促成主动提取；缺前置知识时先补，不直接判没掌握。
-- 出题：严格对应正文已讲透的核心内容；一题一考点（最多 1～2 小问），每题预设 2～3 条【得分点】；按「机制理解→应用/命令→排障/迁移」递进。
-- 批改：严格对照【得分点】判档（全中必判 ✅，拓展放「💡 补充」不扣分）；反馈限 150～250 字，直指推理断环；每道非 ✅ 题最多记 1 条概念级薄弱点并与已有待巩固项语义去重。
-- 双轨参考与准确：重要技术知识以环境实测与轨 A 事实裁决源为准，轨 B 教学源只借讲法与防坑骨架且不突破项目约束；留言处理的报错与误操作记录归档进折叠附录，不打断正文主线；发现旧解释有误主动纠正。
-- 效果：以理解、独立提取和迁移为目标；保留我的主动思考权，鼓励我用自己的话复述与验证。
+${teachingSpec}
 
 ## 学习阶段和前置条件
 学习按这个顺序进行，后一步依赖前一步的产出：
-1. **准备**：\`准备.md\` 记录学习资料和练习环境（在哪台机器、怎么登录、终端 shell、验收方式、AI 能否直接访问），以及准备清单。
-2. ${skill ? '**项目任务书 + 路线图**：先补全 项目/任务书.md（项目目标、交付物、里程碑、项目级验收），再按里程碑设计课程' : '**导入书籍**：章节登记进 进度.md'}。
+1. **准备**：\`准备.md\` 记录学习资料和练习环境${skill ? '（在哪台机器、怎么登录、终端 shell、验收方式、AI 能否直接访问）' : ''}，以及准备清单。
+2. ${skill ? '**项目任务书 + 路线图**：先补全 项目/任务书.md（项目目标、交付物、里程碑、项目级验收），再按里程碑设计课程' : '**导入书籍 + 阅读蓝图**：章节登记进 进度.md，并生成 阅读蓝图.md 区分精读 / 略读 / 跳过'}。
 3. **新一${skill ? '课' : '章'}** → ${skill ? '**实操和验收** → ' : ''}**总结和测验** → **复习**。
-- 练习环境的一切信息以 \`准备.md\` 为准，不要凭印象、也不要从旧笔记里推断。写讲义、命令、${skill ? '验收脚本、' : ''}排障建议前先看它；不要写死机器路径、shell 或登录方式。
+${skill ? `- 练习环境的一切信息以 \`准备.md\` 为准，不要凭印象、也不要从旧笔记里推断。写讲义、命令、验收脚本、排障建议前先看它；不要写死机器路径、shell 或登录方式。
 - 命令要能在 准备.md 记录的「终端shell」里直接运行。需要 bash 专有语法（如 \`<(...)\`、\`[[ ]]\`、数组）而终端不是 bash 时，先写一步「输入 \`bash\` 回车」。
-- 发现某一步缺前置条件（环境信息没填、需要的软件或端口还没准备、前一${skill ? '课' : '章'}没学完）时，不要自己假设后继续：在输出里明确告诉我缺什么。课程需要新的准备时，在 准备.md「准备清单」末尾追加一项 \`- [ ] 要做什么 · 第 NN ${skill ? '课' : '章'}前 · 确认方法：……\`。
-- 我告诉你环境变了（换机器、配好 SSH、换了登录方式）时，提醒我更新 准备.md 并重新做环境探测。
-- 资料（书、课程、视频、文档）基于的软件版本和我环境里的版本记在 准备.md「资料与版本」。不一致（⚠️）时按**我环境里的版本**讲，并用 \`> [!note] 版本差异\` 标出资料的写法和实际的区别；发现新的不一致时在表里补一行。
+` : ''}- 发现某一步缺前置条件（${skill ? '环境信息没填、需要的软件或端口还没准备、' : ''}前一${skill ? '课' : '章'}没学完）时，不要自己假设后继续：在输出里明确告诉我缺什么。需要新的准备时，在 准备.md「准备清单」末尾追加一项 \`- [ ] 要做什么 · 第 NN ${skill ? '课' : '章'}前 · 确认方法：……\`。
+${skill ? '- 我告诉你环境变了（换机器、配好 SSH、换了登录方式）时，提醒我更新 准备.md 并重新做环境探测。\n' : ''}- 资料（书、课程、视频、文档）基于的软件版本和我环境里的版本记在 准备.md「资料与版本」。不一致（⚠️）时按**我环境里的版本**讲，并用 \`> [!note] 版本差异\` 标出资料的写法和实际的区别；发现新的不一致时在表里补一行。
 - 复习堆积时不要让我一次补完：每次复习最多「学习设置.md」里「每日复习上限」那么多项，最早到期的先做，其余顺延；过期才做的复习，后面的复习日期从完成那天重新算。
 
 ## 文件夹约定
 | 位置 | 内容 | 谁来写 |
 |---|---|---|
 | \`准备.md\` | 环境档案、环境探测结果、准备清单 | 环境档案和勾选由我做；你只能在「准备清单」末尾追加新项、在「备注」里补充 |
-${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成标准 | 你写，我提意见后你改 |\n| `实操/` | 每课的自动验收脚本 `<序号>-check.sh` 和验收结果 `<序号>-验收结果.md` | 脚本你写；结果由脚本在我的练习环境里生成 |\n| `项目/任务书.md` | 项目目标、交付物、里程碑、项目级验收 | 你写，我确认后改 |\n| `项目/里程碑/` | 每个里程碑的产出记录（M1-xxx.md） | 你写，我补充 |\n| `项目/证据/` | 截图、命令输出、证书信息 | 我贴，你引用 |\n| `项目/scripts/` | 项目用的脚本（巡检、备份等） | 你写，验收脚本检查 |\n' : ''}| \`资料/原书/\` | ${skill ? '（可选）参考书' : ''}原始 EPUB / PDF / 照片（或大文件软链接，不进 Git） | 只读，不要修改 |
-| \`资料/<书名>/\` | ${skill ? '（可选）参考书' : ''}转换后的 Markdown，按章拆分，含 \`目录.md\` | 转换时由你生成，之后只修正转换错误 |
-| \`资料/参考/\` | 模块探路寻源清单 \`清单.json\`、本地 0-Token 抓回的一手原文 \`ref-*.md\` 与双轨索引 \`目录.md\` | 「模块探路寻源」更新 \`清单.json\`；\`ref-*.md\` 与 \`目录.md\` 由本地脚本生成，开课只读不改 |
-| \`章节/\` | 每${skill ? '课' : '章'}一篇学习笔记 | 「我的总结」${skill ? '「我的实操记录」' : ''}由我写，其余由你写 |
+${skill ? '| `路线图.md` | 模块和课程安排、每课的目标与完成标准 | 你写，我提意见后你改 |\n| `实操/` | 每课的自动验收脚本 `<序号>-check.sh` 和验收结果 `<序号>-验收结果.md` | 脚本你写；结果由脚本在我的练习环境里生成 |\n| `项目/任务书.md` | 项目目标、交付物、里程碑、项目级验收 | 你写，我确认后改 |\n| `项目/里程碑/` | 每个里程碑的产出记录（M1-xxx.md） | 你写，我补充 |\n| `项目/证据/` | 截图、命令输出、证书信息 | 我贴，你引用 |\n| `项目/scripts/` | 项目用的脚本（巡检、备份等） | 你写，验收脚本检查 |\n' : '| `阅读蓝图.md` | 全书精读 / 略读 / 跳过分流与理由 | AI 初拟，以我修改为准 |\n'}| \`资料/原书/\` | ${skill ? '（可选）参考书' : ''}原始 EPUB / PDF / 照片（或大文件软链接，不进 Git） | 只读，不要修改 |
+| \`资料/<书名>/\` | ${skill ? '（可选）参考书' : ''}转换后的 Markdown，按章拆分，含 \`目录.md\`${skill ? '' : ' 与段落中英对照 `*-双语.md`'} | 转换或伴读时生成，之后只修正错误 |
+${skill ? '| `资料/参考/` | 模块探路寻源清单 `清单.json`、本地 0-Token 抓回的一手原文 `ref-*.md` 与双轨索引 `目录.md` | 「模块探路寻源」更新 `清单.json`；`ref-*.md` 与 `目录.md` 由本地脚本生成，开课只读不改 |\n' : ''}| \`章节/\` | 每${skill ? '课' : '章'}一篇学习笔记 | 「我的总结」${skill ? '「我的实操记录」' : '「阅读过程记录」'}由我写，其余由你写 |
 | \`测验/\` | 每次读后测验或复习一篇，我在里面一题一题作答 | 题目和反馈由学习助手脚本追加 |
 | \`测验/.题库/\` | 预先出好、还没展示给我的题 | 只供脚本使用，**任何输出里都不要泄露其中的题目** |
 | \`问答/\` | 我划线提问的记录（脚本自动生成） | 你只能把 \`reviewed: false\` 改成 \`true\` |
 | \`卡片/待审.md\` | 你根据错题写的卡片草稿（\`问题::答案\`） | 你只能在文件末尾追加；我在学习助手的「审卡片」弹窗里修改、收下，脚本会把收下的移到正式卡片文件 |
 | \`卡片/<项目名>.md\` | 正式复习卡片，学习助手的「刷卡片」排期（格式兼容 Spaced Repetition 插件） | 只有我能改；你**绝对不要修改**，尤其是卡片后面的 \`<!--SR:...-->\` 复习记录 |
-| \`进度.md\` | ${skill ? '课程' : '章节'}进度、复习计划、薄弱点、学习日志 | 测验结束后的得分、学习日期、复习日期、状态、新薄弱点**由学习助手脚本结算**（批改测验时你只输出，不改文件）；开始新一课、生成路线图、同步提问、处理我的留言时你可以改；「把握校准」一节由脚本自动统计，不要修改 |
+| \`进度.md\` | ${skill ? '课程' : '章节'}进度、复习计划、薄弱点、学习日志 | 测验结束后的得分、学习日期、复习日期、状态、新薄弱点**由学习助手脚本结算**（批改测验时你只输出，不改文件）；开始新一${skill ? '课' : '章'}、同步提问、处理我的留言时你可以改；「把握校准」一节由脚本自动统计，不要修改 |
 | \`今日.md\` | 今天的学习计划 | 学习助手生成 |
 | \`知识地图.canvas\` | 知识结构和掌握程度（Obsidian Canvas） | 学习助手生成 |
 | \`助手消息.md\` | 学习助手每次运行的回复记录 | 脚本写入 |
@@ -1583,7 +1461,7 @@ ${skill ? `
 - 本项目在 Obsidian 库里的路径是 \`${P}\`。链接一律写从库根目录开始的完整路径，例如 [[${P}/章节/01-xxx]]。
 - 表格里的 \`|\` 会被当成列分隔符，把单元格拆坏（反引号也挡不住）。单元格里要出现 \`|\` 时：普通文字写 \`\\|\`；代码不要用反引号，写成 \`<code>ls &#124; wc -l</code>\`（Obsidian 不认反引号代码里的 \`\\|\`，会把反斜杠也显示出来）；链接写 [[完整路径]]，不要用 \`|\` 别名。复杂的命令放到表格下面的代码块里。
 - 使用 Obsidian 语法：[[双链]]、\`> [!note]\` 提示框、\`$公式$\`、代码块，流程和结构可以用 \`\`\`mermaid 画图。
-- 保留所有指向 \`问答/\`、\`测验/\`、\`实操/\` 的链接，不要删除或改写。
+- 保留所有指向 \`问答/\`、\`测验/\`、${skill ? '\`实操/\`、' : ''}的链接，不要删除或改写。
 - 不要删除我写的内容；需要大改时先说明再改。
 - 出复习题时，先看这个知识点以前在 测验/ 里考过的题，换角度出变式题（换场景、反过来问、改成应用或排障），不要重复原题。
 ${skill ? '- 技能模式下，每课的「实操任务」至少有一项产出到 `项目/`，并在对应 `项目/里程碑/Mx-xxx.md` 里记一行；测验题优先用项目里的真实场景。\n' : ''}- 文件名不要用 \\ / : * ? " < > | # ^ [ ] $ % 这些字符。
@@ -1628,14 +1506,21 @@ async function buildPanelMd(app, ctx) {
   const weak = parseWeakPoints(progress);
   const brief = await app.vault.adapter.read(rel('项目/任务书.md')).catch(() => '');
   const ms = milestoneLine(brief, rows, info.current ? info.current.no : info.nextNo);
-  const doneN = rows.filter((r) => /已测验|复习中|已掌握/.test(r.status)).length;
+  const doneN = rows.filter((r) => /已测验|复习中|已掌握|已略读|已跳过/.test(r.status)).length;
   const quiz = info.quizzes[0];
   const todayMd = await app.vault.adapter.read(rel('今日.md')).catch(() => '');
   const tasks = todayMd.split('\n').filter((l) => /^\s*-\s*\[ \]/.test(l)).slice(0, 6);
   const qa = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(rel('问答/')))
     .sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0)).slice(0, 3);
   const msg = (await app.vault.adapter.read(rel('助手消息.md')).catch(() => '')).split('\n').filter((l) => /^## /.test(l)).slice(0, 4);
-  const refsSummary = await summarizeLocalRefs(app, projectDir, info.current ? info.current.no : info.nextNo).catch(() => null);
+  const refsSummary = skill ? await summarizeLocalRefs(app, projectDir, info.current ? info.current.no : info.nextNo).catch(() => null) : null;
+  const bpSummary = !skill && info.blueprint && Object.keys(info.blueprint).length
+    ? (() => {
+      const vals = Object.values(info.blueprint);
+      const cnt = (k) => vals.filter((x) => x.plan === k).length;
+      return `精读 ${cnt('精读')} · 略读 ${cnt('略读')} · 跳过 ${cnt('跳过')}（见 [[${rel('阅读蓝图')}]]）`;
+    })()
+    : '';
   const out = [
     '# 学习面板', '',
     `> ${today} · 按 Ctrl+Shift+S →「📋 学习面板」刷新；右键标签页可以固定到侧边栏。`, '',
@@ -1661,9 +1546,9 @@ async function buildPanelMd(app, ctx) {
     qa.length ? qa.map((f) => `- [[${f.path.replace(/\.md$/, '')}]]`).join('\n') : '（还没有划线提问）',
     '', '## 最近消息', '',
     msg.length ? msg.map((l) => `- ${l.replace(/^## /, '')}`).join('\n') : '（还没有）',
-    '', '## 项目交付物', '',
-    brief ? '见 [[项目/任务书]]' : '还没生成任务书：按 Ctrl+Shift+S →「⋯ 更多 → 🧭 生成路线图」时补全',
-    '',
+    ...(skill
+      ? ['', '## 项目交付物', '', brief ? '见 [[项目/任务书]]' : '还没生成任务书：按 Ctrl+Shift+S →「⋯ 更多 → 🧭 生成路线图」时补全', '']
+      : ['', '## 阅读蓝图', '', bpSummary || '还没生成阅读蓝图：按 Ctrl+Shift+S →「⋯ 更多 → 🧭 生成阅读蓝图」', '']),
   ].filter((x) => x !== null).join('\n');
   return out;
 }
@@ -1692,24 +1577,46 @@ function buildProgressMd(kind) {
 `;
 }
 
-const CHAPTER_TEMPLATE_BOOK = `---
+const BOOK_PROFILES = {
+  theory: {
+    name: '原理推导型',
+    scaffold: '建议框架（可自由写）：① 核心直觉动机 ② 关键前提条件 ③ 核心推导/机制一环扣一环 ④ 边界与反例',
+    quizFocus: '重点考察直觉理解、前提边界与反例辨析',
+  },
+  engineering: {
+    name: '工程实践型',
+    scaffold: '建议框架（可自由写）：① 要解决的工程痛点 ② 机制因果链 ③ 可选：10 分钟最小验证/类比场景',
+    quizFocus: '重点考察工程痛点、因果机制与实战取舍',
+  },
+  humanities: {
+    name: '思辨论证型',
+    scaffold: '建议框架（可自由写）：① 核心论题 ② 前提 → 证据 → 结论链 ③ 隐含假设与反驳视角',
+    quizFocus: '重点考察核心论点、论证链条、隐含假设与跨场景迁移',
+  },
+};
+const bookProfileInfo = (p) => BOOK_PROFILES[p] || BOOK_PROFILES.humanities;
+const chapterTemplateBook = (profile = 'humanities', bilingual = false, skim = false) => `---
 type: 章节
 source: "[[<原文完整路径>]]"
 status: 读前
 ---
-原文：[[<原文完整路径>]]
+原文：[[<原文完整路径>]]${bilingual ? '\n双语对照：[[<双语文件完整路径>]]' : ''}
 
 ## 读前问题
 1. <问题>
    - 我的猜测：
 
+## 阅读过程记录
+%% 读中遇到触动或卡点，可随时选中文字按 Ctrl+Shift+A →「🖊 记批注」自动追加到这里。 %%
+
 ## 我的总结
-%% 读之前先在每个读前问题下写一句「我的猜测」（猜错也没关系）。读完后合上书，自己写 5 行左右。不要复制原文。写完按 Ctrl+Shift+S →「总结写好了」。 %%
+%% ${skim ? '略读章只需写 3 句收获，不用写长。写完按 Ctrl+Shift+S →「▶ 继续学习」。' : `${bookProfileInfo(profile).scaffold}。读完后合上书，自己写 5 行左右。不要复制原文。写完按 Ctrl+Shift+S →「总结写好了」。`} %%
 
 ## AI 反馈
 
 ## 测验记录
 `;
+const CHAPTER_TEMPLATE_BOOK = chapterTemplateBook('humanities', false, false);
 
 const CHAPTER_TEMPLATE_SKILL = `---
 type: 章节
@@ -1892,11 +1799,47 @@ ${ctx.moduleSection || '（请直接阅读 路线图.md 找到目标模块）'}
 5. 只修改 \`资料/参考/清单.json\`，不要修改 章节/、进度.md 或 准备.md。
 输出：用简洁列表汇报本模块新增/更新了几篇轨 A 事实源和几篇轨 B 教学源（每条写清 id、绑定课号、来源域名/仓库和用途），最后一行不要写 OPEN（脚本会自动接管执行 0-Token 本地抓取并打开目录）。`,
 
+  blueprint: (ctx) => header('生成阅读蓝图', ctx) + `下面由脚本本地统计出的各章字数与小节（##）数（0 Token 统计，以实际文件为准）：
+"""
+${ctx.bookStatsText || '（请直接读取 资料/ 下各书的 目录.md）'}
+"""
+步骤：
+1. 读 CLAUDE.md「关于我」与 资料/ 下各书的 \`目录.md\`；对每个主要章节只读开头约 800 字（不要通读全书）。
+2. 为全书制定 \`阅读蓝图.md\`（覆盖已有内容时保留用户手工改过的「建议」列）：
+   - 开头用 2～3 句话概括全书主线、核心问题与本书定位（书型：${bookProfileInfo((ctx.bookMeta || {}).bookProfile).name}）；
+   - 用一个 Markdown 表格列出每章的战略分流建议：
+     \`| 章 | 字数 | 小节 | 建议 | 理由 |\`
+     其中「建议」列**只能填** \`精读\`、\`略读\`、\`跳过\` 三者之一（例如致谢/索引/重复案例章给 \`跳过\` 或 \`略读\`，核心论点/机制章给 \`精读\`）；「章」列写带完整路径的 \`[[${ctx.projectDir}/资料/...]]\` 或序号章名；「理由」一句话说明为什么这样分流。
+   - 表末加一行提示：\`> 表中「建议」列以你最后的修改为准；改完直接按 Ctrl+Shift+S →「▶ 继续学习」。\`
+输出：3～4 行说明（全书共几章、建议精读/略读/跳过各几章、推荐从哪章开始），最后一行单独写：
+OPEN: 阅读蓝图.md`,
+
+  bilingual: (ctx) => header('生成本章中英对照', ctx) + `当前笔记：${ctx.filePath}
+步骤：
+1. 读取当前章节笔记的 \`source\`（或正文 \`原文：\` 链接），找到 \`资料/\` 下对应的英文原文 Markdown 文件。
+2. 若对应的 \`<原文名>-双语.md\` 已存在且内容完整，不要重译；否则将其翻译为同目录下的 \`<原文名>-双语.md\`，严格遵守**段落中英对照**格式：
+   - 顶部保留返回链接：\`[[目录]] · [[<原文文件名>|原文]]\`；
+   - 各级标题写成 \`## English Heading / 中文标题\`；
+   - 正文每段英文原文紧接一段自然准确的中文翻译（保留引用块、列表与图片链接，核心术语首次出现标注「中文（English）」）；
+   - 如果章节很长，请分两次追加写入文件，确保全文完整无遗漏、无截断。
+3. 更新当前章节笔记（**绝对不要改动已有的「读前问题」「我的猜测」「阅读过程记录」「我的总结」**）：只检查 \`原文：...\` 下一行是否已有 \`双语对照：\`，没有则补充 \`双语对照：[[${ctx.projectDir}/资料/<书名>/<原文名>-双语]]\`。
+输出：1～2 行确认（已生成哪一章的中英对照，共多少段），最后一行单独写：
+OPEN: 资料/<书名>/<原文名>-双语.md`,
+
+  skimReview: (ctx) => header('略读章收获核对', ctx) + `当前略读章节笔记：${ctx.filePath}
+步骤：
+1. 读这篇笔记的「我的总结」以及对应原文/双语文件的标题与开头结尾。
+2. 本章在 \`阅读蓝图.md\` 中标为**略读**：不进 5 题测验，也不进入复习队列。
+3. 在这篇笔记的「## AI 反馈」下写入简短核对（120 字以内）：肯定抓到的核心点，若「我的猜测」或总结有明显偏差用 1 句话点明。不要修改「我的总结」和「进度.md」（进度表由脚本自动结算为「已略读」）。
+输出：1～2 句话概括核对结论。`,
+
   next: (ctx) => header('开始新一课', ctx) + `${ctx.boundRefsText ? `${ctx.boundRefsText}\n\n` : ''}步骤：
-1. 确定这次学哪一${ctx.unit}：如果我当前打开的笔记是 资料/ 里导入书籍的某一章原文（**不含 资料/参考/ 下的参考资料**）或 章节/ 里的笔记，就学它；否则取进度表里第一个「未开始」的。
+1. 确定这次学哪一${ctx.unit}：如果我当前打开的笔记是 资料/ 里导入书籍的某一章（**不含 资料/参考/ 下的参考资料**）或 章节/ 里的笔记，就学它；否则取进度表里第一个「未开始」的。
 2. 如果 章节/ 里已经有这一${ctx.unit}的笔记且「读前问题」已经写好，不要重写，直接输出 OPEN。
 3. 新建 章节/<两位序号>-<名称>.md：
-   - 读书模式：用「读书模式模板」。只看该章的标题结构和开头导读，写 3～5 个读前问题，只写问题，不写答案和提示；每个问题下面留一行「   - 我的猜测：」给我填。
+   - 读书模式（书型：${bookProfileInfo((ctx.bookMeta || {}).bookProfile).name}；${bookProfileInfo((ctx.bookMeta || {}).bookProfile).quizFocus}）：
+     ${(ctx.bookMeta || {}).needsBilingual ? `· **中英对照伴读（必做）**：检查原章同目录下是否已有 \`<原文名>-双语.md\`；没有则先将英文原文完整译为 \`<原文名>-双语.md\`（顶部链回 \`[[目录]]\` 与原文，标题 \`## English / 中文\`，每段英文后紧接一段中文翻译，核心术语首次出现标「中文（English）」，长章分两次写入防截断）。\n     ` : ''}· 用「读书模式模板」${ctx.nextPlan === '略读' ? '（本章在阅读蓝图中为**略读**，只写 1 个读前问题，总结提示写 3 句即可）' : ''}：只看该章标题结构和开头导读，写 ${ctx.nextPlan === '略读' ? '1' : '3～5'} 个读前问题（基于${(ctx.bookMeta || {}).needsBilingual ? '中文译文' : '原文'}），只写问题，不写答案和提示；每个问题下面留一行「   - 我的猜测：」给我填。
+     · **长章阅读块**：如果原文超过 5,000 字或 \`##\` 小节 ≥ 4 个（且非略读章），在「## 读前问题」之后、「## 阅读过程记录」之前加一节 \`## 阅读块\`，把本章分成 2～3 块，标明每块的起止小节标题，并配 1 个边读边想的微问题。
    - 技能模式：用「技能模式模板」，按 路线图.md 里这一课的目标和完成标准编写：
      · 「完成标准」照抄路线图里这一课的标准，写成任务清单；
      · 读前问题 3～5 个（只写问题，每个下面留一行「   - 我的猜测：」给我填）；
@@ -1921,7 +1864,7 @@ OPEN: 章节/<文件名>.md
 
 读书模式模板：
 \`\`\`\`markdown
-${CHAPTER_TEMPLATE_BOOK}\`\`\`\`
+${chapterTemplateBook((ctx.bookMeta || {}).bookProfile, (ctx.bookMeta || {}).needsBilingual, ctx.nextPlan === '略读')}\`\`\`\`
 
 技能模式模板（<项目路径> 写 ${ctx.projectDir}）：
 \`\`\`\`markdown
@@ -1929,7 +1872,7 @@ ${CHAPTER_TEMPLATE_SKILL}\`\`\`\``,
 
   review: (ctx) => header('总结写好了，检查并开始测验', ctx) + `当前笔记 ${ctx.filePath} 是要检查的${ctx.unit}笔记。测验文件由脚本创建，路径是：${ctx.quizPath}
 步骤：
-1. 读这篇笔记和它对应的原文（读书模式看 资料/ 里的原文；技能模式看笔记里的「讲义」、路线图.md，以及 实操/ 里这一课的验收结果，没有验收结果就以「我的实操记录」为准）。
+1. 读这篇笔记（含「我的猜测」「阅读过程记录」「我的总结」）和它对应的原文（读书模式看 资料/ 里的双语对照或原文；技能模式看笔记里的「讲义」、路线图.md，以及 实操/ 里这一课的验收结果，没有验收结果就以「我的实操记录」为准）。${!ctx.skill ? `\n   - 本书书型为「${bookProfileInfo((ctx.bookMeta || {}).bookProfile).name}」：${bookProfileInfo((ctx.bookMeta || {}).bookProfile).quizFocus}。` : ''}
 2. 如果「我的总结」是空的或只有 %% 注释 %%，不要做任何修改，只输出一行：
 STOP: 请先在「我的总结」里自己写 5 行左右，再提交
 3. 读 问答/ 里 reviewed: false 且来源属于这一${ctx.unit}的提问，了解我卡在哪里。
@@ -2060,9 +2003,13 @@ const FALLBACK = {
   map: () => '暂时不用知识地图',
   message: () => '稍后再留言一次',
   scoutRefs: () => '可直接手工编辑 资料/参考/清单.json 后运行「仅运行本地抓取脚本（0 Token）」，或晚点再探路',
+  blueprint: () => '可以先看 资料/ 下各书的 目录.md，自己决定精读哪些章',
+  bilingual: () => '可稍后按 Ctrl+Shift+S →「⋯ 更多 → 🌐 生成本章中英对照」重试',
+  skimReview: () => '略读收获已写在笔记里，可直接在 进度.md 把这章改成「已略读」',
 };
 const LABELS = { today: '排今日计划', roadmap: '生成路线图', next: '准备新一课', review: '检查总结', grade: '批改',
-  recall: '准备复习', resume: '整理上次的进度', sync: '同步提问', map: '更新知识地图', message: '处理留言', scoutRefs: '模块探路寻源' };
+  recall: '准备复习', resume: '整理上次的进度', sync: '同步提问', map: '更新知识地图', message: '处理留言', scoutRefs: '模块探路寻源',
+  blueprint: '生成阅读蓝图', bilingual: '生成本章中英对照', skimReview: '核对略读收获' };
 
 // ---------- 离线双轨参考资料：按课确定性喂料 + 本地 0-Token 抓取（v3.12.0） ----------
 const REF_DIR_REL = '资料/参考';
@@ -2271,44 +2218,20 @@ async function refsMenu(tp, app, Notice, ctx, perform) {
 // ---------- ▶ 继续学习：脚本判断下一步，学习者只管学 ----------
 // 顺序就是学习流程的依赖关系：准备 → 路线图 / 导入 → （隔太久先接上）→ 没做完的测验 → 到期复习 → 正在学的那一课 → 新的一课。
 // 能替你做的自动做（建 准备.md、生成路线图、跑环境探测），只有必须你亲自做的事才停下来，而且一次只说一件。
-function summaryWritten(text) {
-  const m = String(text || '').replace(/\r/g, '').match(/## 我的总结\n([\s\S]*?)(?=\n## |$)/);
-  return !!(m && m[1].replace(/%%[\s\S]*?%%/g, '').trim());
-}
-function decideNext(info) {
-  const { prep, skill, rows, due, gapDays, resumeDays, todayHead, today, quizzes, hasRoadmap, books, current, nextNo, cards } = info;
-  const U = skill ? '课' : '章';
-  const f = prep.fm || {};
-  if (!prep.exists) return { kind: 'prepCreate', label: '建好 准备.md' };
-  if (isEmpty(f.练习环境)) return { kind: 'prepEnv', label: '告诉我你在哪台机器上练习（一句话）' };
-  const env = !isNone(f.练习环境);
-  if (env && isEmpty(f.访问方式)) return { kind: 'prepAccess', label: '告诉我你怎么进入练习机器的终端' };
-  if (env && !notShellEnv(f.终端shell) && (isEmpty(f.终端shell) || isEmpty(f.环境探测日期))) return { kind: 'probe', label: '做一次环境探测（1 分钟）' };
-  const unitNo = current ? current.no : nextNo;
-  const pend = prep.items.filter((i) => !i.done && !i.optional && (unitNo === null ? i.due === 0 : i.due <= unitNo));
-  if (pend.length) return { kind: 'prepItem', label: `准备：${pend[0].text.replace(/\s*·.*$/, '')}`, item: pend[0] };
-  if (skill && !hasRoadmap) return { kind: 'roadmap', label: '生成路线图（AI 来做）' };
-  if (!skill && !rows.length) return books.length ? { kind: 'import', label: `导入书籍《${books[0]}》` } : { kind: 'addBook', label: '把书放进 资料/原书' };
-  if (gapDays >= resumeDays && !String(todayHead || '').includes(`接上次的进度 ${today}`)) return { kind: 'resume', label: `接上次的进度（${gapDays} 天没学了）` };
-  if (quizzes.length) return { kind: 'quiz', label: `接着做测验「${quizzes[0].basename}」`, file: quizzes[0] };
-  // 当前课没做完的事优先于卡片和到期复习：否则“复习”会把没通过的实操/没写的总结挡在后面，一直欠着
-  if (current) {
-    const nn = String(current.no).padStart(2, '0');
-    if (!current.note) return { kind: 'next', label: `准备第 ${nn} ${U}` };
-    if (skill && current.check.hasScript && !(current.check.ran && current.check.pass === current.check.total)) {
-      const c = current.check;
-      const detail = c.ran && c.pass !== null ? `验收 ${c.pass}/${c.total} 未通过` : '还没跑验收';
-      return { kind: 'practice', label: `第 ${nn} 课：${detail}，先补没过的任务`, file: current.note, check: c };
-    }
-    if (!current.summary) return { kind: 'summary', label: `第 ${nn} ${U}：学完后写「我的总结」`, file: current.note };
-    return { kind: 'review', label: `第 ${nn} ${U}：检查总结 → 测验`, file: current.note };
+async function collectBookStats(app, projectDir) {
+  const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
+  const files = app.vault.getMarkdownFiles()
+    .filter((f) => f.path.startsWith(rel('资料/')) && !f.path.startsWith(rel('资料/参考/')) && f.basename !== '目录' && !f.basename.endsWith('-双语'))
+    .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'));
+  if (!files.length) return '';
+  const lines = ['| 章节文件 | 字数 | 小节(##)数 |', '|---|---|---|'];
+  for (const f of files) {
+    const t = await app.vault.cachedRead(f).catch(() => '');
+    const h2 = (t.match(/^##\s+/gm) || []).length;
+    const chars = t.replace(/^---[\s\S]*?---\r?\n/, '').replace(/\s+/g, '').length;
+    lines.push(`| ${f.path} | ${chars} | ${h2} |`);
   }
-  // 卡片：测验刚做完时趁热审草稿；到期卡片几分钟就能刷完。今天点过「结束」的就不再拦在前面
-  if (cards && cards.drafts && !cards.seen.audit) return { kind: 'cardAudit', label: `审 ${cards.drafts} 张新卡片（AI 根据错题写的草稿）` };
-  if (cards && cards.due && !cards.seen.review) return { kind: 'cards', label: `刷 ${cards.due} 张到期卡片（约 ${Math.max(1, Math.round(cards.due * 0.5))} 分钟）` };
-  if (due.length) return { kind: 'recall', label: `复习到期的 ${Math.min(due.length, info.reviewCap)} 项${due.length > info.reviewCap ? `（另有 ${due.length - info.reviewCap} 项顺延）` : ''}` };
-  if (nextNo !== null) return { kind: 'next', label: `开始第 ${String(nextNo).padStart(2, '0')} ${U}` };
-  return { kind: 'done', label: `全部${U}都学过了` + (skill ? '，按 项目/任务书.md 做一次项目复盘、补齐交付物' : '') };
+  return lines.join('\n');
 }
 
 async function gatherInfo(app, ctx, filePath) {
@@ -2316,6 +2239,9 @@ async function gatherInfo(app, ctx, filePath) {
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
   const progress = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
   const rows = parseProgressRows(progress);
+  const blueprintMd = !skill ? await app.vault.adapter.read(rel('阅读蓝图.md')).catch(() => '') : '';
+  const blueprint = !skill ? parseBlueprintRows(blueprintMd) : {};
+  const hasBlueprint = Object.keys(blueprint).length > 0;
   const md = app.vault.getMarkdownFiles();
   const quizzes = md.filter((f) => f.path.startsWith(rel('测验/'))).filter((f) => {
     const fm = (app.metadataCache.getFileCache(f) || {}).frontmatter || {};
@@ -2323,7 +2249,6 @@ async function gatherInfo(app, ctx, filePath) {
   }).sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
   let books = [];
   try { books = ((await app.vault.adapter.list(rel('资料/原书'))).files || []).map((f) => f.split('/').pop()).filter((f) => /\.(epub|pdf)$/i.test(f)); } catch (_) {}
-  // 正在学的：优先当前打开的那一课（状态是读前），否则进度表里第一个「读前」
   const openNo = (String(filePath || '').startsWith(rel('章节/')) && (String(filePath).split('/').pop().match(/^(\d+)/) || [])[1]) || null;
   const reading = rows.filter((r) => r.status === '读前' && r.no !== null);
   const cur = reading.find((r) => openNo && r.no === Number(openNo)) || reading[0] || null;
@@ -2331,13 +2256,20 @@ async function gatherInfo(app, ctx, filePath) {
   if (cur) {
     const nn = String(cur.no).padStart(2, '0');
     const note = md.find((f) => f.path.startsWith(rel('章节/')) && f.basename.startsWith(nn + '-')) || null;
-    current = { no: cur.no, note, summary: note ? summaryWritten(await app.vault.cachedRead(note)) : false, check: skill ? await checkResultOf(app, projectDir, cur.no) : { hasScript: false } };
+    current = {
+      no: cur.no, note, plan: blueprint[cur.no] ? blueprint[cur.no].plan : '精读',
+      summary: note ? summaryWritten(await app.vault.cachedRead(note)) : false,
+      check: skill ? await checkResultOf(app, projectDir, cur.no) : { hasScript: false },
+    };
   }
   const next = rows.find((r) => r.status === '未开始' && r.no !== null);
   return {
     prep: ctx.prep, skill, rows, due: dueReviews(progress, today), gapDays: ctx.gapDays || 0, resumeDays: S.resumeDays, reviewCap: S.reviewCap,
     todayHead: (await app.vault.adapter.read(rel('今日.md')).catch(() => '')).split('\n')[0], today, quizzes, books,
-    hasRoadmap: await app.vault.adapter.exists(rel('路线图.md')), current, nextNo: next ? next.no : (rows.length ? null : 1),
+    hasRoadmap: await app.vault.adapter.exists(rel('路线图.md')),
+    blueprint, hasBlueprint,
+    current, nextNo: next ? next.no : (rows.length ? null : 1),
+    nextPlan: next && blueprint[next.no] ? blueprint[next.no].plan : '精读',
     cards: { ...(await cardCounts(app, projectDir, ctx.name, today).catch(() => ({ drafts: 0, due: 0, total: 0 }))), seen: cardsSeen(projectDir, today) },
   };
 }
@@ -2396,6 +2328,21 @@ async function continueLearning(tp, app, Notice, ctx, perform) {
         await tickPrepItem(app, ctx, d.item, ans); ctx.prep = await readPrep(app, ctx.projectDir); continue;
       }
       case 'roadmap': return perform('roadmap', null, { fromContinue: true });
+      case 'blueprint': return perform('blueprint', null, { fromContinue: true });
+      case 'skip': {
+        const pf = app.vault.getAbstractFileByPath(rel('进度.md'));
+        const row = info.rows.find((r) => r.no === d.no);
+        if (pf && row) {
+          const curProg = await app.vault.read(pf);
+          const { text } = settleProgressText(curProg, { kind: '已跳过', chapter: row.link, today: ctx.today });
+          await app.vault.modify(pf, text);
+          await log(app, ctx, '跳过章节', `[[${row.link}]]（按阅读蓝图自动跳过）`);
+          new Notice(`⏭ 第 ${String(d.no).padStart(2, '0')} 章已按阅读蓝图跳过`, 5000);
+          continue;
+        }
+        return;
+      }
+      case 'skimReview': return perform('skimReview', d.file, { fromContinue: true });
       case 'import': return importBook(tp, app, Notice, ctx.projectDir);
       case 'addBook': {
         const dir = path.join(app.vault.adapter.getBasePath(), rel('资料/原书'));
@@ -2485,8 +2432,9 @@ async function study(tp, presetAction) {
       ready = await readiness(app, { projectDir, skill, filePath: active ? active.path : '', prep }, 'next', { today, gapDays });
     } catch (e) { await logIssue(app, { projectDir, today }, '读取项目状态', e, '照常显示菜单'); }
   }
+  const bookMeta = skill ? { bookProfile: 'humanities', sourceLang: '', readingLang: 'zh', needsBilingual: false } : getBookMeta(claudeMd);
   const baseCtx = {
-    today, projectDir, skill, unit: skill ? '课' : '章', name, prep, envLine: projectDir !== null ? envLine(prep) : '', gapDays, lastDate,
+    today, projectDir, skill, unit: skill ? '课' : '章', name, prep, envLine: projectDir !== null ? envLine(prep) : '', gapDays, lastDate, bookMeta,
     kindHint: skill ? '；技能模式要包含命令题和排障场景题（例如「服务启动失败，你会依次检查什么？」）' : '',
   };
 
@@ -2517,6 +2465,8 @@ async function study(tp, presetAction) {
         [window.__studySession ? '⏹ 结束学习会话' : '⏱ 学习会话（beta：自动推进 3 步）', window.__studySession ? 'sessionEnd' : 'session'],
         ['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
       if (skill) more.push([await app.vault.adapter.exists(rel('路线图.md')) ? '🧭 重新生成路线图' : '🧭 生成路线图', 'roadmap']);
+      if (!skill) more.push([await app.vault.adapter.exists(rel('阅读蓝图.md')) ? '🧭 重新生成阅读蓝图' : '🧭 生成阅读蓝图', 'blueprint']);
+      if (!skill && isChapter) more.push(['🌐 生成本章中英对照', 'bilingual']);
       more.push(['📊 打开进度表', 'progress'], [`🔧 重新升级本项目到 ${VERSION}（一般不用，会自动升级）`, 'upgrade'],
         ['📚 模块探路寻源与抓取（按模块备好离线双轨参考资料）', 'refs'],
         ['📥 导入书籍（EPUB / PDF → 按章 Markdown，在终端里完成）', 'import'],
@@ -2548,7 +2498,14 @@ async function study(tp, presetAction) {
     if (action === 'roadmap' && !(await gate(tp, app, Notice, ctx, 'roadmap'))) return;
     if (action === 'next') {
       if (!(await gate(tp, app, Notice, ctx, 'next', { gapDays: opt.fromContinue ? 0 : gapDays }))) return;
-      ctx.boundRefsText = await loadBoundRefs(app, projectDir, ctx.unitNo).catch(() => '');
+      ctx.boundRefsText = skill ? await loadBoundRefs(app, projectDir, ctx.unitNo).catch(() => '') : '';
+      if (!skill) {
+        const bp = parseBlueprintRows(await app.vault.adapter.read(rel('阅读蓝图.md')).catch(() => ''));
+        ctx.nextPlan = ctx.unitNo !== null && bp[ctx.unitNo] ? bp[ctx.unitNo].plan : '精读';
+      }
+    }
+    if (action === 'blueprint') {
+      ctx.bookStatsText = await collectBookStats(app, projectDir).catch(() => '');
     }
     if (action === 'scoutRefs') {
       ctx.targetModule = opt.targetModule || '';
@@ -2893,6 +2850,15 @@ async function runAction(app, Notice, tp, action, ctx, file) {
   }
 
   await log(app, ctx, LABELS[action], body);
+  if (action === 'skimReview' && file) {
+    const pf = app.vault.getAbstractFileByPath(rel('进度.md'));
+    if (pf) {
+      const { text } = settleProgressText(await app.vault.read(pf), { kind: '已略读', chapter: file.path.replace(/\.md$/, ''), today: ctx.today });
+      await app.vault.modify(pf, text);
+    }
+    new Notice('⚡ 略读章已核对并结算为「已略读」（不进测验与复习）', 8000);
+    return;
+  }
   if (action === 'scoutRefs') {
     new Notice('✅ 探路清单已写入 资料/参考/清单.json，正在自动执行本地 0-Token 抓取与体检…', 6000);
     await runFetchRefs(app, Notice, ctx, { module: ctx.targetModule || '' });
@@ -3050,9 +3016,13 @@ async function upgradeProject(app, Notice, projectDir, claudeMd, skill, quiet) {
   if (!m) { if (quiet) throw new Error('CLAUDE.md 里找不到「关于我和这个项目」'); new Notice('CLAUDE.md 里找不到「关于我和这个项目」，无法自动升级，请用「给 AI 留言」处理'); return; }
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
   await writeFile(app, rel('CLAUDE.旧版备份.txt'), claudeMd);
-  let next = buildClaudeMdFromAbout({ name, skill, about: m[0], projectDir });
+  const oldMeta = getBookMeta(claudeMd);
+  let next = buildClaudeMdFromAbout({
+    name, skill, about: m[0], projectDir,
+    bookProfile: oldMeta.bookProfile, sourceLang: oldMeta.sourceLang, readingLang: oldMeta.readingLang,
+  });
   // 保留你自己加进「核心原则」的条目（例如给 AI 的讲课偏好），同时过滤掉旧版本自带的内置原则，防止升级后新旧内置原则重复并存
-  const BUILTIN_PRINCIPLE_RE = /^- (动脑的部分（|每课优先产出项目增量：|讲课顺序[：与]|出题纪律（|除非我明确要求，|我卡住时，|读前问题下面我会先写|测验时我会给每个回答标|实操渐撤与安全边界：|如果 `资料\/` 里有参考书：|讲义里的命令和配置必须准确：|双轨资料源与准确性纪律：)/;
+  const BUILTIN_PRINCIPLE_RE = /^- (动脑的部分（|每课优先产出项目增量：|讲课顺序[：与]|伴读原则：|出题纪律（|除非我明确要求，|我卡住时，|读前问题下面我会先写|测验时我会给每个回答标|实操渐撤与安全边界：|如果 `资料\/` 里有参考书：|讲义里的命令和配置必须准确：|双轨资料源与准确性纪律：)/;
   const principles = (t) => ((t.replace(/\r/g, '').match(/## 核心原则\n([\s\S]*?)(?=\n## )/) || [])[1] || '').split('\n').filter((l) => /^- /.test(l));
   const fresh = new Set(principles(next));
   const mine = principles(claudeMd).filter((l) => !fresh.has(l) && !BUILTIN_PRINCIPLE_RE.test(l));
@@ -3097,10 +3067,17 @@ async function newProject(tp, app, Notice) {
   const kind = await tp.system.suggester(
     ['🛠 学技能（没有教材或只有参考书，由 AI 规划课程、编写讲义）', '📘 读书（按一本书的章节学）'], ['skill', 'book'], false, '学习方式');
   if (!kind) return;
-  let projectGoal = '';
+  let projectGoal = '', bookProfile = 'humanities', sourceLang = '';
   if (kind === 'skill') {
     const g = await tp.system.prompt('这个项目要做出什么？（一句话，可留空）\n例如：把一台云服务器做成有 HTTPS 站点的可演示运维作品', '');
     projectGoal = (g || '').trim();
+  } else {
+    bookProfile = await tp.system.suggester(
+      ['💬 思辨论证型（社科/商业/通识：核心论题 + 论证链 + 反驳）', '📐 原理推导型（数学/理论/底层：直觉 + 前提 + 推导 + 反例）', '🔧 工程实践型（架构/工具书：痛点 + 机制因果 + 最小验证）'],
+      ['humanities', 'theory', 'engineering'], false, '本书类型（决定总结框架与出题侧重）') || 'humanities';
+    sourceLang = await tp.system.suggester(
+      ['🇨🇳 中文书（直接读原文）', '🌐 英文书（自动开启段落中英对照伴读）'],
+      ['zh', 'en'], false, '原书语言') || 'zh';
   }
   const tips = kind === 'skill'
     ? '介绍一下：为什么学、学到什么程度算完成、已有基础、每天能用多少时间（练习环境下一步在 准备.md 里填）'
@@ -3114,7 +3091,10 @@ async function newProject(tp, app, Notice) {
   if (kind === 'skill') dirs.push(`${projectDir}/实操`, `${projectDir}/项目`, `${projectDir}/项目/里程碑`, `${projectDir}/项目/证据`, `${projectDir}/项目/scripts`);
   for (const d of dirs) if (!app.vault.getAbstractFileByPath(d)) await app.vault.createFolder(d);
   const today = tp.date.now('YYYY-MM-DD');
-  await app.vault.create(`${projectDir}/CLAUDE.md`, buildClaudeMd({ name, kind, intro: intro.trim() || '（未填写）', projectDir, today, projectGoal }));
+  await app.vault.create(`${projectDir}/CLAUDE.md`, buildClaudeMd({
+    name, kind, intro: intro.trim() || '（未填写）', projectDir, today, projectGoal,
+    bookProfile, sourceLang, readingLang: 'zh',
+  }));
   if (kind === 'skill') await ensureProjectBrief(app, projectDir, name, projectGoal, today);
   await app.vault.create(`${projectDir}/进度.md`, buildProgressMd(kind));
   await writeFile(app, `${projectDir}/AGENTS.md`, AGENTS_MD);

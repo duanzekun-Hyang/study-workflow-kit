@@ -1,0 +1,108 @@
+/* study-mode.css: 按学习模式自动切换 Obsidian 界面氛围（演示图 1 方案）
+   由 study-panel 插件自动在 <body> 上维护 data-study-mode="book|skill" 与 --study-label，
+   打开学习项目以外的笔记时无任何属性，界面 100% 保持原样。
+   随时可在「设置 → 外观 → CSS 代码片段」一键开关。 */
+
+/* ---------- 读书模式：暖纸色 · 琥珀点缀 · 衬线正文 ---------- */
+body[data-study-mode="book"] {
+  --study-accent: #d4a65a;
+  --study-accent-soft: rgba(212, 166, 90, 0.10);
+}
+body[data-study-mode="book"] .workspace-leaf.mod-active .view-content {
+  background-color: #1f1d1a;
+}
+body[data-study-mode="book"] .markdown-rendered,
+body[data-study-mode="book"] .cm-scroller {
+  font-family: Georgia, "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+  line-height: 1.92;
+  letter-spacing: 0.01em;
+}
+body[data-study-mode="book"] .markdown-rendered h2,
+body[data-study-mode="book"] .HyperMD-header-2 {
+  border-bottom-color: rgba(212, 166, 90, 0.24);
+}
+body[data-study-mode="book"] .markdown-rendered a,
+body[data-study-mode="book"] .cm-hmd-internal-link {
+  color: #d9b679;
+}
+
+/* ---------- 技能模式：冷青色 · 终端感 ---------- */
+body[data-study-mode="skill"] {
+  --study-accent: #5fb3a1;
+  --study-accent-soft: rgba(95, 179, 161, 0.09);
+}
+body[data-study-mode="skill"] .workspace-leaf.mod-active .view-content {
+  background-color: #1b1e1f;
+}
+body[data-study-mode="skill"] .markdown-rendered h2,
+body[data-study-mode="skill"] .HyperMD-header-2 {
+  border-bottom-color: rgba(95, 179, 161, 0.25);
+}
+body[data-study-mode="skill"] .markdown-rendered h2::before {
+  content: "§ ";
+  color: var(--study-accent);
+  opacity: 0.7;
+}
+body[data-study-mode="skill"] .markdown-rendered pre,
+body[data-study-mode="skill"] .HyperMD-codeblock-bg {
+  border-left: 3px solid var(--study-accent);
+}
+body[data-study-mode="skill"] .markdown-rendered a,
+body[data-study-mode="skill"] .cm-hmd-internal-link {
+  color: #7cc7b6;
+}
+
+/* ---------- 4 处低干扰轻提示 ---------- */
+/* 1) 活动标签页顶部 2px 渐隐色线 */
+body[data-study-mode] .workspace-leaf.mod-active .view-header {
+  position: relative;
+}
+body[data-study-mode] .workspace-leaf.mod-active .view-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--study-accent), transparent 70%);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+/* 2) 标题栏左侧模式徽章 */
+body[data-study-mode] .workspace-leaf.mod-active .view-header-title-container::before {
+  content: var(--study-label);
+  display: inline-block;
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 1px 8px;
+  margin-right: 8px;
+  border-radius: 10px;
+  color: var(--study-accent);
+  background: var(--study-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--study-accent) 35%, transparent);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* 3) 文件列表当前活动文件左侧色条 */
+body[data-study-mode] .nav-file-title.is-active {
+  box-shadow: inset 2px 0 0 var(--study-accent);
+  background: var(--study-accent-soft);
+}
+
+/* 4) 状态栏右下角圆点与模式进度 */
+body[data-study-mode] .study-status-pill {
+  color: var(--study-accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+body[data-study-mode] .study-status-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--study-accent);
+  opacity: 0.85;
+}

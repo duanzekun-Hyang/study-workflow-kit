@@ -1,8 +1,9 @@
 'use strict';
-// 学习面板（Obsidian 插件 v1.1.0）：
+// 学习面板（Obsidian 插件 v1.2.0）：
 // 1. 记住每个页面的阅读/滚动位置（切页、重启 Obsidian 不回顶部）。
-// 2. 在笔记顶部显示吸顶「当前章节/知识点/任务」定位条，点击展开全章目录随时跳转。
+// 2. 在笔记顶部显示吸顶「当前章节/知识点/任务」定位条（含 📖 对照分屏按钮），点击展开全章目录随时跳转。
 // 3. 右侧边栏「学习面板」同步显示本章导航 + 学习面板.md +「下一步 / 会话」按钮。
+// 4. 自动识别当前文件所属学习项目与模式，写入 body[data-study-mode] 与状态栏。
 const { Plugin, ItemView, MarkdownView, MarkdownRenderer, Modal, Notice } = require('obsidian');
 const path = require('path');
 
@@ -26,6 +27,10 @@ function classifyH2(title) {
   if (/讲义|核心概念|原理|知识点/.test(title)) return 'lecture';
   if (/实操任务|实操练习|动手任务|练习任务/.test(title)) return 'tasks';
   if (/附录|排障|参考资料/.test(title)) return 'appendix';
+  if (/读前问题|阅读块|思考题/.test(title)) return 'preread';
+  if (/阅读过程记录|读中批注/.test(title)) return 'notes';
+  if (/我的总结|读后总结/.test(title)) return 'summary';
+  if (/AI 反馈|测验记录/.test(title)) return 'feedback';
   return 'other';
 }
 
@@ -155,6 +160,18 @@ function badgeMeta(item) {
   if (item.kind === 'appendix') {
     return { label: '📎 附录', cls: 'kind-appendix' };
   }
+  if (item.kind === 'preread') {
+    return { label: '❓ 读前 / 阅读块', cls: 'kind-knowledge' };
+  }
+  if (item.kind === 'notes') {
+    return { label: '🖊 过程记录', cls: 'kind-other' };
+  }
+  if (item.kind === 'summary') {
+    return { label: '📝 我的总结', cls: 'kind-task' };
+  }
+  if (item.kind === 'feedback') {
+    return { label: '💬 反馈与测验', cls: 'kind-appendix' };
+  }
   return { label: '📑 章节', cls: 'kind-other' };
 }
 
@@ -164,6 +181,10 @@ function itemTag(item) {
   if (item.kind === 'lecture') return '📚';
   if (item.kind === 'tasks') return '🎯';
   if (item.kind === 'appendix') return '📎';
+  if (item.kind === 'preread') return '❓';
+  if (item.kind === 'notes') return '🖊';
+  if (item.kind === 'summary') return '📝';
+  if (item.kind === 'feedback') return '💬';
   return '•';
 }
 
@@ -372,6 +393,10 @@ class StudyPanelPlugin extends Plugin {
     this.leafStates = new WeakMap();
     this.attachedLeaves = new Set();
     this.outlineCache = new Map();
+    this.projectMetaCache = new Map();
+    this.statusBarEl = this.addStatusBarItem();
+    this.statusBarEl.addClass('study-status-pill');
+    this.statusBarEl.style.display = 'none';
     this.saveTimer = null;
     this.popoverEl = null;
     this.popoverCleanup = null;
@@ -392,6 +417,7 @@ class StudyPanelPlugin extends Plugin {
         if (leaf && leaf.view instanceof MarkdownView && file) {
           this.handleLeafFileChange(leaf, leaf.view, file);
         }
+        this.syncAmbientMode(file || this.app.workspace.getActiveFile());
         this.syncAllMarkdownLeaves();
       })
     );
@@ -403,6 +429,7 @@ class StudyPanelPlugin extends Plugin {
           this.ensureLeafAttached(leaf, leaf.view);
           this.handleLeafFileChange(leaf, leaf.view, leaf.view.file);
         }
+        this.syncAmbientMode(leaf && leaf.view && leaf.view.file ? leaf.view.file : this.app.workspace.getActiveFile());
         this.refreshSidebarOutlines();
       })
     );
@@ -457,10 +484,12 @@ class StudyPanelPlugin extends Plugin {
       if (activeView && activeView.file && activeView.leaf) {
         this.handleLeafFileChange(activeView.leaf, activeView, activeView.file, true);
       }
+      this.syncAmbientMode(activeView ? activeView.file : this.app.workspace.getActiveFile());
     });
   }
 
   onunload() {
+    this.clearAmbientMode();
     this.closePopover();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
@@ -550,11 +579,17 @@ class StudyPanelPlugin extends Plugin {
 
     const rightEl = document.createElement('div');
     rightEl.className = 'study-nav-right';
+    const compareEl = document.createElement('span');
+    compareEl.className = 'study-nav-compare';
+    compareEl.textContent = '📖 对照';
+    compareEl.title = '在右侧分屏打开对应的原文 / 章节笔记';
+    compareEl.style.display = 'none';
     const progressEl = document.createElement('span');
     progressEl.className = 'study-nav-progress';
     const toggleEl = document.createElement('span');
     toggleEl.className = 'study-nav-toggle';
     toggleEl.textContent = '目录 ▾';
+    rightEl.appendChild(compareEl);
     rightEl.appendChild(progressEl);
     rightEl.appendChild(toggleEl);
 
@@ -570,13 +605,22 @@ class StudyPanelPlugin extends Plugin {
       barEl,
       badgeEl,
       crumbEl,
+      compareEl,
       progressEl,
+      pairedPath: null,
       lastFilePath: null,
       restoringUntil: 0,
       scrollTimer: null,
       restoreTimers: [],
       onScroll: null,
     };
+
+    compareEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (st.pairedPath) {
+        this.app.workspace.openLinkText(st.pairedPath, view.file ? view.file.path : '', 'split');
+      }
+    });
 
     barEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -718,6 +762,10 @@ class StudyPanelPlugin extends Plugin {
     const pct = Math.min(100, Math.max(0, Math.round((topLine / Math.max(1, outline.totalLines - 15)) * 100)));
     st.progressEl.textContent = `${pct}%`;
 
+    const paired = await this.resolvePairedPath(view.file).catch(() => null);
+    st.pairedPath = paired;
+    if (st.compareEl) st.compareEl.style.display = paired ? 'inline-block' : 'none';
+
     st.lastSnapshot = {
       file: view.file,
       view,
@@ -725,6 +773,94 @@ class StudyPanelPlugin extends Plugin {
       activeIndex: activeIdx,
       progressText: `${pct}%`,
     };
+  }
+
+  clearAmbientMode() {
+    if (typeof document !== 'undefined' && document.body) {
+      delete document.body.dataset.studyMode;
+      delete document.body.dataset.studyProject;
+      document.body.style.removeProperty('--study-label');
+    }
+    if (this.statusBarEl) {
+      this.statusBarEl.textContent = '';
+      this.statusBarEl.style.display = 'none';
+    }
+  }
+
+  async syncAmbientMode(file) {
+    if (!file || !file.path) { this.clearAmbientMode(); return; }
+    let dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '';
+    let claudePath = null;
+    while (true) {
+      const candidate = dir ? `${dir}/CLAUDE.md` : 'CLAUDE.md';
+      if (this.app.vault.getAbstractFileByPath(candidate)) { claudePath = candidate; break; }
+      if (!dir) break;
+      dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
+    }
+    if (!claudePath) { this.clearAmbientMode(); return; }
+
+    const fObj = this.app.vault.getAbstractFileByPath(claudePath);
+    const mtime = fObj && fObj.stat ? fObj.stat.mtime : 0;
+    let meta = this.projectMetaCache.get(claudePath);
+    if (!meta || meta.mtime !== mtime) {
+      const md = await this.app.vault.adapter.read(claudePath).catch(() => '');
+      const fm = md.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      const fmMode = fm ? ((fm[1].match(/^mode:\s*(\S+)/m) || [])[1] || '').toLowerCase() : '';
+      const mode = (fmMode === 'skill' || fmMode === 'book')
+        ? fmMode
+        : (/^-\s*学习方式[：:]\s*技能模式/m.test(md) ? 'skill' : 'book');
+      const title = ((md.match(/^# 学习项目：(.+)$/m) || [])[1] || dir.split('/').pop() || '学习').trim();
+      const shortName = title.replace(/^读书-/, '').trim();
+      meta = { mtime, mode, title, shortName, projectDir: dir };
+      this.projectMetaCache.set(claudePath, meta);
+    }
+
+    const icon = meta.mode === 'book' ? '📖' : '🛠';
+    const modeName = meta.mode === 'book' ? '读书模式' : '技能模式';
+    const label = `${icon} ${modeName} · ${meta.shortName}`;
+
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.dataset.studyMode = meta.mode;
+      document.body.dataset.studyProject = meta.projectDir;
+      document.body.style.setProperty('--study-label', JSON.stringify(label));
+    }
+
+    if (this.statusBarEl) {
+      const unitNo = (file.basename.match(/^(\d+)/) || [])[1];
+      let unitTag = '';
+      if (unitNo) {
+        const progPath = meta.projectDir ? `${meta.projectDir}/进度.md` : '进度.md';
+        const prog = await this.app.vault.adapter.read(progPath).catch(() => '');
+        const row = prog.split('\n').find((l) => /^\|\s*\[\[/.test(l) && new RegExp(`\\/${unitNo}[^\\]]*\\]\\]`).test(l));
+        const st = row ? (row.split('|')[2] || '').trim() : '';
+        unitTag = ` · 第 ${unitNo} ${meta.mode === 'book' ? '章' : '课'}${st ? ` ${st}` : ''}`;
+      }
+      this.statusBarEl.textContent = `${icon} ${meta.shortName}${unitTag}`;
+      this.statusBarEl.style.display = '';
+    }
+  }
+
+  async resolvePairedPath(file) {
+    if (!file || !file.path) return null;
+    const norm = (s) => String(s || '').replace(/^\[\[|\]\]$/g, '').split('|')[0].replace(/\.md$/, '').trim();
+    const md = await this.app.vault.adapter.read(file.path).catch(() => '');
+    const bi = md.match(/^双语对照[：:]\s*\[\[([^\]|]+)/m);
+    if (bi) return norm(bi[1]);
+    const cache = this.app.metadataCache.getFileCache(file);
+    const src = cache && cache.frontmatter && cache.frontmatter.source;
+    if (src) return norm(src);
+    if (/\/资料\//.test(file.path)) {
+      const projectDir = file.path.slice(0, file.path.indexOf('/资料/'));
+      const baseRaw = file.basename.replace(/-双语$/, '');
+      const chDir = `${projectDir}/章节`;
+      const chFiles = this.app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(`${chDir}/`));
+      for (const cf of chFiles) {
+        const cc = this.app.metadataCache.getFileCache(cf);
+        const cSrc = cc && cc.frontmatter && cc.frontmatter.source ? norm(cc.frontmatter.source) : '';
+        if (cSrc && (cSrc.endsWith(`/${baseRaw}`) || cSrc.endsWith(`/${file.basename}`))) return cf.path.replace(/\.md$/, '');
+      }
+    }
+    return null;
   }
 
   getActiveOutlineSnapshot() {
@@ -801,6 +937,7 @@ class StudyPanelPlugin extends Plugin {
 
     const hasKnowledge = outline.items.some((x) => x.kind === 'knowledge' || x.kind === 'lecture');
     const hasTasks = outline.items.some((x) => x.kind === 'task' || x.kind === 'tasks');
+    const hasBookSec = outline.items.some((x) => x.kind === 'preread' || x.kind === 'summary' || x.kind === 'notes' || x.kind === 'feedback');
 
     const pop = document.createElement('div');
     pop.className = 'study-nav-popover';
@@ -822,6 +959,12 @@ class StudyPanelPlugin extends Plugin {
       const cnt = outline.items.filter((x) => x.kind === 'task').length;
       filterDefs.push({ id: 'tasks', label: `🛠️ 任务 (${cnt || 1})` });
     }
+    if (hasBookSec) {
+      const cnt = outline.items.filter((x) => x.kind === 'preread' || x.kind === 'notes').length;
+      if (cnt) filterDefs.push({ id: 'preread', label: `❓ 读前/记录 (${cnt})` });
+      const sumCnt = outline.items.filter((x) => x.kind === 'summary' || x.kind === 'feedback').length;
+      if (sumCnt) filterDefs.push({ id: 'summary', label: `📝 总结/反馈 (${sumCnt})` });
+    }
 
     const filterBtns = [];
     const listEl = document.createElement('div');
@@ -836,6 +979,8 @@ class StudyPanelPlugin extends Plugin {
       outline.items.forEach((item, idx) => {
         if (currentFilter === 'knowledge' && item.kind !== 'knowledge' && item.kind !== 'lecture') return;
         if (currentFilter === 'tasks' && item.kind !== 'task' && item.kind !== 'tasks') return;
+        if (currentFilter === 'preread' && item.kind !== 'preread' && item.kind !== 'notes') return;
+        if (currentFilter === 'summary' && item.kind !== 'summary' && item.kind !== 'feedback') return;
         if (q && !item.title.toLowerCase().includes(q)) return;
 
         count++;
