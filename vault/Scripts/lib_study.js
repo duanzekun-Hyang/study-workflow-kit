@@ -69,7 +69,8 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.12.0';
+const VERSION = 'v3.12.1';
+const isSkillMode = (claudeMd) => /^-\s*学习方式[：:]\s*技能模式/m.test(String(claudeMd || ''));
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -1585,8 +1586,7 @@ ${skill ? `
 - 保留所有指向 \`问答/\`、\`测验/\`、\`实操/\` 的链接，不要删除或改写。
 - 不要删除我写的内容；需要大改时先说明再改。
 - 出复习题时，先看这个知识点以前在 测验/ 里考过的题，换角度出变式题（换场景、反过来问、改成应用或排障），不要重复原题。
-- 技能模式下，每课的「实操任务」至少有一项产出到 \`项目/\`，并在对应 \`项目/里程碑/Mx-xxx.md\` 里记一行；测验题优先用项目里的真实场景。
-- 文件名不要用 \\ / : * ? " < > | # ^ [ ] $ % 这些字符。
+${skill ? '- 技能模式下，每课的「实操任务」至少有一项产出到 `项目/`，并在对应 `项目/里程碑/Mx-xxx.md` 里记一行；测验题优先用项目里的真实场景。\n' : ''}- 文件名不要用 \\ / : * ? " < > | # ^ [ ] $ % 这些字符。
 - 日期一律用 YYYY-MM-DD。
 
 ## 三种调用方式
@@ -2433,7 +2433,7 @@ async function autoUpgradeAll(app, Notice) {
       const c = await app.vault.read(f);
       if (!/学习工作流 v\d/.test(c) || c.includes(`学习工作流 ${VERSION}`)) continue;
       const dir = f.parent ? f.parent.path : '';
-      await upgradeProject(app, Notice, dir === '/' ? '' : dir, c, c.includes('技能模式'), true);
+      await upgradeProject(app, Notice, dir === '/' ? '' : dir, c, isSkillMode(c), true);
       done.push(dir.split('/').pop());
     } catch (e) { await logIssue(app, { projectDir: f.parent && f.parent.path }, '自动升级项目', e, '旧版说明书继续能用'); }
   }
@@ -2461,7 +2461,7 @@ async function study(tp, presetAction) {
   else if (projectDir && projectDir !== S.lastProject) await saveLastProject(app, projectDir).catch(() => {});
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
   const claudeMd = projectDir !== null ? await app.vault.adapter.read(rel('CLAUDE.md')).catch(() => '') : '';
-  const skill = claudeMd.includes('技能模式');
+  const skill = isSkillMode(claudeMd);
   const name = (claudeMd.match(/^# 学习项目：(.+)$/m) || [])[1] || (projectDir || '').split('/').pop();
   const today = tp.date.now('YYYY-MM-DD');
   const fmOf = (f) => (f && app.metadataCache.getFileCache(f) || {}).frontmatter || {};
