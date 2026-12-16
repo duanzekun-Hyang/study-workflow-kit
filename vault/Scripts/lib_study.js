@@ -16,6 +16,7 @@ const SETTINGS_FILE = '学习设置.md';
 const os = require('os');
 let CORE = null;
 let LINT = null;
+let CANVAS = null;
 let JUDGE, JUDGE_SCORE, isNone, isEmpty, notShellEnv, addDays, daysBetween, fmtScore,
   parseFrontmatter, getMode, isSkillMode, getBookMeta, extractRubric, judgeOf,
   parseQuizResults, scoreOf, parseEndSections, parseReviewDays, settleProgressText,
@@ -48,7 +49,16 @@ function loadLint(app) {
   LINT = require(file);
   return LINT;
 }
-if (typeof __dirname !== 'undefined') { try { loadCore(null); loadLint(null); } catch (_) {} }
+function loadCanvas(app) {
+  const tpl = app && app.plugins && app.plugins.plugins && app.plugins.plugins['templater-obsidian'];
+  const folder = (tpl && tpl.settings && tpl.settings.user_scripts_folder) || 'Scripts';
+  const base = app && app.vault && app.vault.adapter ? app.vault.adapter.getBasePath() : null;
+  const file = base ? path.join(base, folder, 'lib_canvas.js') : path.join(__dirname, 'lib_canvas.js');
+  try { delete require.cache[require.resolve(file)]; } catch (_) {}
+  CANVAS = require(file);
+  return CANVAS;
+}
+if (typeof __dirname !== 'undefined') { try { loadCore(null); loadLint(null); loadCanvas(null); } catch (_) {} }
 const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '', checkShell: 'bash', reviewCap: 6, reviewIntervals: '3,14,30', resumeDays: 3, auditBatch: 8, lastProject: '' };
 const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost', 每日复习上限: 'reviewCap', 复习周期: 'reviewIntervals', 中断提醒天数: 'resumeDays', 审卡每批: 'auditBatch', 上次项目: 'lastProject' };
 const S = { ...DEFAULTS };
@@ -81,6 +91,7 @@ const yamlLine = (k, v) => `${k}: ${typeof v === 'string' ? JSON.stringify(v) : 
 async function loadSettings(app) {
   loadCore(app);
   try { loadLint(app); } catch (_) {}
+  try { loadCanvas(app); } catch (_) {}
   AI = loadAI(app);
   const all = [...Object.entries(AI.AI_KEYS).map(([k, [, d]]) => [k, d]), ...Object.entries(KEYS).map(([k, v]) => [k, DEFAULTS[v]])];
   let f = app.vault.getAbstractFileByPath(SETTINGS_FILE);
@@ -106,7 +117,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.16.0';
+const VERSION = 'v3.17.0';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -867,6 +878,7 @@ async function settleQuiz(app, ctx, file, aiBody) {
   await app.vault.adapter.remove(rubricPath(file.path)).catch(() => {});
   await appendLearningLog(app, ctx.projectDir, `${today} · ${kind}测验完成：[[${quizLink}]] 得分 ${sc.text}${end.weak.length ? `，新薄弱点 ${end.weak.length} 个` : ''}${end.cards.length ? `，待审卡片 ${end.cards.length} 张` : ''}（脚本结算）`);
   await updateCalibration(app, ctx.projectDir).catch(() => {});
+  await generateProjectCanvas(app, null, ctx, false).catch(() => {});
   return { ...sc, newCards: end.cards.length };
 }
 
@@ -1574,6 +1586,42 @@ function milestoneLine(brief, rows, no) {
   }
   return `**${cells[0] || ''} ${cells[1] || ''}**${cnt}`;
 }
+async function generateProjectCanvas(app, Notice, ctx, openAfter) {
+  if (!CANVAS || !ctx || ctx.projectDir === null || ctx.projectDir === undefined) return null;
+  const rel = (p) => (ctx.projectDir ? `${ctx.projectDir}/${p}` : p);
+  const progress = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+  const progressRows = parseProgressRows(progress);
+  const existingFiles = new Set(app.vault.getMarkdownFiles().map((f) => f.path));
+  const weakUnits = new Set();
+  const weakSec = (progress.match(/## 薄弱点\n([\s\S]*?)(?=\n## |$)/) || [])[1] || '';
+  for (const line of weakSec.split('\n')) {
+    if (!/^\|/.test(line) || !/待巩固/.test(line)) continue;
+    const m = line.match(/\/(\d+)-/);
+    if (m) weakUnits.add(m[1].padStart(2, '0'));
+  }
+  let canvas;
+  if (ctx.skill) {
+    const roadmapText = await app.vault.adapter.read(rel('路线图.md')).catch(() => '');
+    canvas = CANVAS.buildSkillCanvas({
+      projectDir: ctx.projectDir, name: ctx.name || ctx.projectDir.split('/').pop(),
+      roadmapText, progressRows, existingFiles, weakUnits,
+    });
+  } else {
+    const bpText = await app.vault.adapter.read(rel('阅读蓝图.md')).catch(() => '');
+    const blueprintMap = parseBlueprintRows(bpText);
+    canvas = CANVAS.buildBookCanvas({
+      projectDir: ctx.projectDir, name: ctx.name || ctx.projectDir.split('/').pop(),
+      blueprintMap, progressRows, existingFiles, weakUnits,
+    });
+  }
+  const f = await writeFile(app, rel('知识地图.canvas'), JSON.stringify(canvas, null, 2));
+  if (openAfter) {
+    await app.workspace.getLeaf(true).openFile(f);
+    if (Notice) new Notice('🗺️ 知识地图已 0-Token 自动排版更新', 5000);
+  }
+  return f;
+}
+
 // 学习面板：一页看当前项目、里程碑、下一步、到期复习、薄弱点、最近问答
 async function buildPanelMd(app, ctx) {
   const { projectDir, skill, name, today } = ctx;
@@ -2598,6 +2646,7 @@ async function study(tp, presetAction) {
     if (action === 'refs') return refsMenu(tp, app, Notice, ctx, perform);
     if (action === 'progress') { const p = app.vault.getAbstractFileByPath(rel('进度.md')); if (p) await app.workspace.getLeaf(true).openFile(p); else new Notice('找不到 进度.md'); return; }
     if (action === 'panel') { const f = await writeFile(app, rel('学习面板.md'), await buildPanelMd(app, ctx)); await app.workspace.getLeaf(true).openFile(f); return; }
+    if (action === 'map') { await generateProjectCanvas(app, Notice, ctx, true); return; }
     if (action === 'new') return newProject(tp, app, Notice);
     if (action === 'upgrade') return upgradeProject(app, Notice, projectDir, claudeMd, skill);
     if (action === 'cards') { markCardsSeen(projectDir, today, 'review'); return reviewCards(tp, app, Notice, projectDir, name, today); }
@@ -3116,6 +3165,9 @@ async function runAction(app, Notice, tp, action, ctx, file) {
         await log(app, ctx, `${LABELS[action]} · 质检通过（含提醒）`, LINT.formatLintReport(lr));
       }
     }
+  }
+  if (action === 'next' || action === 'blueprint') {
+    await generateProjectCanvas(app, null, ctx, false).catch(() => {});
   }
   new Notice(`✅ ${LABELS[action]}完成` + (body ? '：' + body.split('\n')[0].slice(0, 60) : ''), 8000);
   if (ctl.OPEN) await open(ctl.OPEN);

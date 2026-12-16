@@ -76,3 +76,13 @@ AI 后端可选 **Claude Code / Codex（ChatGPT 账号）/ DeepSeek / DeepSeek H
 - `agy`：Antigravity CLI（`agy.exe`），默认用 `gemini-4-neon-medium`（快速模型 `gemini-4-neon-low`，可在 `学习设置.md` 改 `agy模型` / `agy快速模型`，运行 `agy models` 查看可用模型）；复用本机 Antigravity 登录状态，无需 API Key 环境变量
 
 详细说明、注意事项、常见问题见 `vault/学习工作流使用说明.md`（装好后在库根目录）。
+
+## 推荐轻量增强插件与避坑清单（按需在 Obsidian 插件市场安装）
+
+套件默认零重型插件依赖（依赖原生 Bases / Canvas / Graph / WebViewer + Templater + Obsidian Git + study-panel）。若想进一步提升手感，推荐以下 **3+1 款零冲突插件**：
+- **Hover Editor**（强烈推荐）：将 `^block-id` 概念页与双链悬停预览升级为可拖拽、可固定的浮动编辑窗。
+- **Omnisearch**（强烈推荐）：大幅强化中文模糊搜索，跨多课/问答/原书秒级定位。
+- **PDF++**（读 PDF 教材/真题/论文时按需装）：顺滑高亮并生成带精确页码回链的块嵌入，直接贴进 `## 阅读过程记录`。
+- **ExcaliBrain**（进阶可选）：自动读取概念页预埋的 `up` / `related` 字段，渲染带上下级语义的知识脉络。
+
+**避坑（不建议与本套件混装）**：`Dataview`（已被原生 Bases 替代）、`Linter`（会批量改写 YAML/表格/`<!--SR:...-->`，与 `lib_lint.js` 冲突）、库内 AI 聊天插件（与 CLI 多后端重叠且割裂 `CLAUDE.md`）。

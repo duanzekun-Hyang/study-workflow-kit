@@ -1,0 +1,36 @@
+filters:
+  and:
+    - 'file.inFolder("学习")'
+    - 'type == "概念"'
+
+properties:
+  project:
+    displayName: 项目
+  unit:
+    displayName: 来源课/章
+  up:
+    displayName: 上级/出处
+  related:
+    displayName: 关联概念
+  created:
+    displayName: 沉淀日期
+
+views:
+  - type: table
+    name: "全部概念（按项目分组）"
+    groupBy:
+      property: project
+      direction: ASC
+    order:
+      - file.name
+      - unit
+      - up
+      - created
+
+  - type: cards
+    name: "概念卡片墙"
+    order:
+      - project
+      - file.name
+      - up
+      - created

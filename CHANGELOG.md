@@ -1,5 +1,14 @@
 # 更新记录
 
+## 3.17.0（知识图谱与空间视图：0-Token 确定性 Canvas、概念页活体嵌入与 Graph 语义雷达）
+- 问题：
+  1. 原「更新知识地图」依赖 AI 手写 Canvas JSON 坐标，耗额度且极易 JSON 解析失败。
+  2. 原生 Graph 缺少语义配色与原子概念锚点，无法直观展示前置依赖与薄弱点分布。
+- 怎么改：
+  - **0-Token 确定性 Canvas 引擎**（`vault/Scripts/lib_canvas.js` + `tests/canvas.test.js`）：严格按 JSON Canvas 1.0 规范自动排版泳道、按掌握状态与薄弱点着色、自动连线；接入 `lib_study.js`，`🗺️ 更新知识地图` 毫秒级 0-Token 生成，且在 `settleQuiz` / `next` / `blueprint` 后自动刷新。
+  - **原子概念页与 `^block-id` 活体嵌入**（`ask_claude.js` + `vault/视图/概念词典.base`）：划线菜单新增「🧩 沉淀为概念页（不调 AI）」，自动补写 `^def-...` 块 ID 并以 `![[原文#^def-...]]` 活体嵌入，预埋 `up` / `related` 属性兼容原生 Local Graph 与 ExcaliBrain。
+  - **Graph 语义配色雷达 & 插件适配指南**（`install.ps1` + `README.md`）：增量配置 `.obsidian/graph.json` 5 组语义配色与方向箭头，补充 Hover Editor / Omnisearch / PDF++ / ExcaliBrain 轻量推荐与避坑清单。
+
 ## 3.16.0（Obsidian 原生底座 + 0-Token 编译级质检门禁）
 - 问题：
   1. Obsidian 原生核心插件 `bases` / `graph` / `canvas` / `webviewer` 未启用，历史 32 课与 33 篇平铺问答缺少统一 Properties，无法跨项目多维切片查看。

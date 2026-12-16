@@ -41,6 +41,7 @@ const MODES = [
   { label: '❓ 自由提问…', name: '自由提问', ask: null },
   { label: '🖊 记批注（不调 AI，0 延迟写入本章记录）', name: '记批注', localMode: 'note', promptTip: '写一句你的想法、疑问或触动：' },
   { label: '🃏 提炼成卡片（不调 AI，写入待审卡库）', name: '制卡片', localMode: 'card' },
+  { label: '🧩 沉淀为概念页（不调 AI，块引用活体嵌入）', name: '概念页', localMode: 'concept' },
 ];
 
 function findProjectDir(app, startDir) {
@@ -199,6 +200,54 @@ async function ask_claude(tp) {
       if (!df) df = await app.vault.create(draftPath, '# 待审卡片\n\n');
       await app.vault.process(df, (c) => `${c.trimEnd()}\n${one(q)}::${one(a)}\n`);
       new Notice('🃏 已加入「卡片/待审.md」，稍后可审卡入库', 5000);
+      return selection;
+    }
+    if (mode.localMode === 'concept') {
+      const cName = await tp.system.prompt('核心概念名称（将创建 概念/<名称>.md）：', '', false, false);
+      if (!cName || !cName.trim()) return selection;
+      const cleanName = safeName(cName.trim());
+      const ownNote = await tp.system.prompt('用你自己的话写 1～2 句核心理解（可留空稍后补）：', '', false, true);
+      const blockId = `def-${tp.date.now('YYYYMMDD-HHmmss')}`;
+      const projectName = projectDir ? projectDir.split('/').pop() : '';
+      const unitNo = (String(tp.file.title || '').match(/^(\d+)/) || [])[1] || '';
+      const conceptFolder = rel('概念');
+      if (!app.vault.getAbstractFileByPath(conceptFolder)) await app.vault.createFolder(conceptFolder);
+      const cPath = `${conceptFolder}/${cleanName}.md`;
+      const yamlSrc = `[[${sourcePath}|${tp.file.title}]]`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const existing = app.vault.getAbstractFileByPath(cPath);
+      const embedLine = `![[${sourcePath}#^${blockId}]]`;
+      if (!existing) {
+        const body = [
+          '---', 'type: 概念',
+          ...(projectName ? [`project: ${JSON.stringify(projectName)}`] : []),
+          ...(unitNo ? [`unit: ${JSON.stringify(unitNo)}`] : []),
+          `up: "${yamlSrc}"`,
+          'related: []',
+          `created: ${tp.date.now('YYYY-MM-DD')}`,
+          '---',
+          `# ${cName.trim()}`, '',
+          '## 我的理解',
+          (ownNote && ownNote.trim()) ? ownNote.trim() : '（用自己的话补 1～2 句核心直觉）', '',
+          '## 原文活体嵌入',
+          embedLine, '',
+        ].join('\n');
+        await app.vault.create(cPath, body);
+      } else {
+        await app.vault.process(existing, (c) => `${c.trimEnd()}\n\n### 补充出处（${tp.date.now('YYYY-MM-DD')}）\n${embedLine}\n${ownNote && ownNote.trim() ? `- ${ownNote.trim()}\n` : ''}`);
+      }
+      const curFile = app.vault.getAbstractFileByPath(tp.file.path(true));
+      if (curFile) {
+        await app.vault.process(curFile, (c) => {
+          if (c.includes(`^${blockId}`)) return c;
+          const idxSel = c.indexOf(selection);
+          if (idxSel === -1) return c;
+          const endSel = idxSel + selection.length;
+          const nl = c.indexOf('\n', endSel);
+          const pos = nl === -1 ? c.length : nl;
+          return `${c.slice(0, pos)} ^${blockId}${c.slice(pos)}`;
+        });
+      }
+      new Notice(`🧩 已沉淀概念页 [[${conceptFolder}/${cleanName}]]（已嵌入 ^${blockId}）`, 6000);
       return selection;
     }
   }

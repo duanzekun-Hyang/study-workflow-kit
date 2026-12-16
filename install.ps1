@@ -85,7 +85,7 @@ $ViewsSrc = Join-Path $Src '视图'
 $ViewsDst = Join-Path $Vault '学习视图'
 if (Test-Path -LiteralPath $ViewsSrc) {
   Copy-Folder $ViewsSrc $ViewsDst
-  Write-Host '  ✓ 学习视图（原生 Bases 数据库视图：学习总枢 / 问答索引 / 测验与错题 / 项目状态）'
+  Write-Host '  ✓ 学习视图（原生 Bases 数据库视图：学习总枢 / 问答索引 / 测验与错题 / 项目状态 / 概念词典）'
 }
 
 # 启用 Obsidian 原生核心插件（bases / graph / canvas / webviewer），不改动用户其他插件开关
@@ -103,6 +103,40 @@ if (Test-Path -LiteralPath $CorePluginsPath) {
     if ($cpChanged) {
       [IO.File]::WriteAllText($CorePluginsPath, ($cpObj | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
       Write-Host '  ✓ 已开启 Obsidian 原生核心插件：bases / graph / canvas / webviewer（重载生效）'
+    }
+  } catch {}
+}
+
+# 增量配置 .obsidian/graph.json 语义配色雷达与方向箭头（保留用户已有配色组）
+$GraphPath = Join-Path $Vault '.obsidian\graph.json'
+if (Test-Path -LiteralPath $GraphPath) {
+  try {
+    $gObj = Get-Content -LiteralPath $GraphPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $gChanged = $false
+    if ($null -eq $gObj.showArrow -or $gObj.showArrow -ne $true) {
+      $gObj | Add-Member -NotePropertyName showArrow -NotePropertyValue $true -Force
+      $gChanged = $true
+    }
+    $existingGroups = @()
+    if ($null -ne $gObj.colorGroups) { $existingGroups = @($gObj.colorGroups) }
+    $existingQueries = @($existingGroups | ForEach-Object { $_.query })
+    $presetGroups = @(
+      @{ query = 'path:概念'; color = @{ a = 1; rgb = 11032055 } },
+      @{ query = '[status:已掌握]'; color = @{ a = 1; rgb = 2278750 } },
+      @{ query = 'path:测验'; color = @{ a = 1; rgb = 15680580 } },
+      @{ query = 'path:资料'; color = @{ a = 1; rgb = 3900150 } },
+      @{ query = 'path:问答'; color = @{ a = 1; rgb = 16096779 } }
+    )
+    foreach ($pg in $presetGroups) {
+      if ($existingQueries -notcontains $pg.query) {
+        $existingGroups += $pg
+        $gChanged = $true
+      }
+    }
+    if ($gChanged) {
+      $gObj | Add-Member -NotePropertyName colorGroups -NotePropertyValue $existingGroups -Force
+      [IO.File]::WriteAllText($GraphPath, ($gObj | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+      Write-Host '  ✓ 已配置 Graph 语义配色雷达（概念紫 / 已掌握绿 / 测验红 / 资料蓝 / 问答橙 + 方向箭头）'
     }
   } catch {}
 }
