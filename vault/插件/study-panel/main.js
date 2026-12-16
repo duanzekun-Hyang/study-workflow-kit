@@ -1,9 +1,9 @@
 'use strict';
-// 学习面板（Obsidian 插件 v1.2.0）：
+// 学习面板（Obsidian 插件 v1.3.0）：
 // 1. 记住每个页面的阅读/滚动位置（切页、重启 Obsidian 不回顶部）。
 // 2. 在笔记顶部显示吸顶「当前章节/知识点/任务」定位条（含 📖 对照分屏按钮），点击展开全章目录随时跳转。
-// 3. 右侧边栏「学习面板」同步显示本章导航 + 学习面板.md +「下一步 / 会话」按钮。
-// 4. 自动识别当前文件所属学习项目与模式，写入 body[data-study-mode] 与状态栏。
+// 3. 右侧边栏「学习面板」同步显示本章导航 + 学习面板.md +「下一步 / 会话 / 场景布局」按钮。
+// 4. 自动识别当前文件所属学习项目与模式，写入 body[data-study-mode] 与状态栏，并支持三大场景布局一键切换。
 const { Plugin, ItemView, MarkdownView, MarkdownRenderer, Modal, Notice } = require('obsidian');
 const path = require('path');
 
@@ -365,6 +365,19 @@ class StudyPanelView extends ItemView {
       if (f) this.app.workspace.getLeaf(true).openFile(f);
     };
 
+    const scenes = el.createEl('div');
+    scenes.style.cssText = 'display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap';
+    for (const [id, label, tip] of [
+      ['reading', '📖 读书沉浸', '收起左侧文件树 + 右侧分屏打开双语对照/原文'],
+      ['skill', '🛠 技能实战', '展开双栏 + 学习面板'],
+      ['focus', '🎯 极简复习', '收起左右双栏，进入全屏专注'],
+    ]) {
+      const b = scenes.createEl('button', { text: label });
+      b.title = tip;
+      b.style.cssText = 'font-size:11.5px;padding:2px 7px;flex:1 1 auto';
+      b.onclick = () => this.plugin.applySceneLayout(id);
+    }
+
     // 本章实时导航卡片
     this.outlineBox = el.createEl('div', { cls: 'study-panel-outline-card' });
     this.renderOutlineSection();
@@ -408,6 +421,21 @@ class StudyPanelPlugin extends Plugin {
       id: 'toggle-chapter-nav',
       name: '打开本章知识点/任务目录',
       callback: () => this.openActivePopover(),
+    });
+    this.addCommand({
+      id: 'scene-reading',
+      name: '切换场景：📖 读书沉浸（收起左栏 + 右侧分屏对照）',
+      callback: () => this.applySceneLayout('reading'),
+    });
+    this.addCommand({
+      id: 'scene-skill',
+      name: '切换场景：🛠 技能实战（展开双栏 + 学习面板）',
+      callback: () => this.applySceneLayout('skill'),
+    });
+    this.addCommand({
+      id: 'scene-focus',
+      name: '切换场景：🎯 极简复习（收起双栏，全屏专注）',
+      callback: () => this.applySceneLayout('focus'),
     });
 
     this.registerEvent(
@@ -584,12 +612,17 @@ class StudyPanelPlugin extends Plugin {
     compareEl.textContent = '📖 对照';
     compareEl.title = '在右侧分屏打开对应的原文 / 章节笔记';
     compareEl.style.display = 'none';
+    const focusEl = document.createElement('span');
+    focusEl.className = 'study-nav-compare';
+    focusEl.textContent = '🎯 专注';
+    focusEl.title = '一键切换「极简专注（收起双栏）↔ 恢复双栏」';
     const progressEl = document.createElement('span');
     progressEl.className = 'study-nav-progress';
     const toggleEl = document.createElement('span');
     toggleEl.className = 'study-nav-toggle';
     toggleEl.textContent = '目录 ▾';
     rightEl.appendChild(compareEl);
+    rightEl.appendChild(focusEl);
     rightEl.appendChild(progressEl);
     rightEl.appendChild(toggleEl);
 
@@ -619,6 +652,19 @@ class StudyPanelPlugin extends Plugin {
       e.stopPropagation();
       if (st.pairedPath) {
         this.app.workspace.openLinkText(st.pairedPath, view.file ? view.file.path : '', 'split');
+      }
+    });
+
+    focusEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ws = this.app.workspace;
+      const collapsed = ws.leftSplit && ws.leftSplit.collapsed && ws.rightSplit && ws.rightSplit.collapsed;
+      if (collapsed) {
+        this.applySceneLayout('skill');
+        focusEl.textContent = '🎯 专注';
+      } else {
+        this.applySceneLayout('focus');
+        focusEl.textContent = '↩ 恢复';
       }
     });
 
@@ -773,6 +819,33 @@ class StudyPanelPlugin extends Plugin {
       activeIndex: activeIdx,
       progressText: `${pct}%`,
     };
+  }
+
+  async applySceneLayout(scene) {
+    const ws = this.app.workspace;
+    try {
+      if (scene === 'reading') {
+        if (ws.leftSplit && ws.leftSplit.collapse) ws.leftSplit.collapse();
+        if (ws.rightSplit && ws.rightSplit.expand) ws.rightSplit.expand();
+        const active = ws.getActiveFile();
+        if (active) {
+          const paired = await this.resolvePairedPath(active).catch(() => null);
+          if (paired) await ws.openLinkText(paired, active.path, 'split');
+        }
+        new Notice('📖 已切换至「读书沉浸」布局', 3000);
+      } else if (scene === 'skill') {
+        if (ws.leftSplit && ws.leftSplit.expand) ws.leftSplit.expand();
+        if (ws.rightSplit && ws.rightSplit.expand) ws.rightSplit.expand();
+        await this.activate();
+        new Notice('🛠 已切换至「技能实战」布局', 3000);
+      } else if (scene === 'focus') {
+        if (ws.leftSplit && ws.leftSplit.collapse) ws.leftSplit.collapse();
+        if (ws.rightSplit && ws.rightSplit.collapse) ws.rightSplit.collapse();
+        new Notice('🎯 已切换至「极简复习」专注布局（按 Ctrl+P 搜「切换场景」可恢复）', 4000);
+      }
+    } catch (e) {
+      new Notice(`⚠️ 切换场景布局失败：${e.message}`, 5000);
+    }
   }
 
   clearAmbientMode() {

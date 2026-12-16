@@ -243,11 +243,127 @@ function validateCanvas(canvas) {
   return { ok: errors.length === 0, errors };
 }
 
+const TEMPLATE_SHELL_RE = /^(读前问题|讲义|实操任务|实操练习|动手任务|自动验收|我的实操记录|阅读过程记录|阅读块|我的总结|AI\s*反馈|测验记录|完成标准|排障与扩展附录|参考资料|本章小结|学习目标)$/;
+const LEADING_NUM_RE = /^(?:第\s*[0-9一二三四五六七八九十百]+\s*[课章节讲部分步]\s*[:：、.\s-]*|[0-9]+(?:\.[0-9]+)*\s*[、.．)）:：\s-]+|[一二三四五六七八九十百]+\s*[、.．)）:：\s-]+)/;
+
+function cleanConceptLabel(raw) {
+  let s = String(raw || '').replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\s+/g, ' ').trim();
+  s = s.replace(LEADING_NUM_RE, '').trim();
+  if (!s || TEMPLATE_SHELL_RE.test(s)) return '';
+  return s;
+}
+
+function deterministicShuffle(arr, seedStr) {
+  const out = [...arr];
+  let h = 2166136261;
+  const src = String(seedStr || 'feynman');
+  for (let i = 0; i < src.length; i++) { h ^= src.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let state = (h >>> 0) || 1337;
+  const nextRand = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function extractFallbackConcepts(md) {
+  const text = String(md || '').replace(/\r/g, '');
+  const lec = text.match(/^##\s+讲义[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m);
+  const body = lec ? lec[1] : text.replace(/^---[\s\S]*?---\n/, '');
+  const found = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const c = cleanConceptLabel(raw);
+    if (!c || c.length < 2 || c.length > 28 || seen.has(c)) return;
+    seen.add(c);
+    found.push(c);
+  };
+  for (const m of body.matchAll(/\*\*([^*\n]{2,26})\*\*/g)) push(m[1]);
+  for (const m of body.matchAll(/^###\s+(.+)$/gm)) {
+    const cleaned = cleanConceptLabel(m[1]);
+    for (const part of cleaned.split(/[：:、，,\/与和（(]/)) push(part);
+  }
+  return {
+    concepts: found.slice(0, 8),
+    scenarios: ['把本章最容易踩坑的报错/反例场景拖到这里，连向它背后的原因节点'],
+  };
+}
+
+function buildFeynmanCanvas({ name, unitTitle, concepts = [], scenarios = [], items = [], seed }) {
+  const rawConcepts = concepts.length ? concepts : items;
+  const cleanConcepts = [];
+  const seen = new Set();
+  for (const c of rawConcepts) {
+    const label = cleanConceptLabel(c);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    cleanConcepts.push({ kind: 'concept', label });
+  }
+  const cleanScenarios = [];
+  for (const sc of scenarios || []) {
+    const label = String(sc || '').trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    cleanScenarios.push({ kind: 'scenario', label });
+  }
+  const combined = cleanConcepts.length
+    ? [...cleanConcepts.slice(0, 8), ...cleanScenarios.slice(0, 2)]
+    : [
+      { kind: 'concept', label: '核心机制 A' },
+      { kind: 'concept', label: '核心机制 B' },
+      { kind: 'concept', label: '关键前提 / 边界' },
+      { kind: 'scenario', label: '典型故障 / 反例场景' },
+    ];
+  const shuffled = deterministicShuffle(combined, seed || `${name}-${unitTitle || ''}`);
+
+  const nodes = [
+    {
+      id: 'feynman-guide',
+      type: 'text',
+      x: 0,
+      y: -230,
+      width: 740,
+      height: 185,
+      color: '6',
+      text: [
+        `# 🧠 费曼拓扑白板 · ${name}${unitTitle ? `（${unitTitle}）` : ''}`,
+        '',
+        '- 下方卡片已**去掉序号并打乱顺序**：🔵 青色 = 原子概念/机制，🟠 橙色 = 故障/反例场景。',
+        '- 请**不看原文**，先拖动卡片按你的理解分组，再从卡片边缘拖出箭头连线，**双击连线**写上关系（如「依赖」「唯一标识」「耗尽导致」「对比」）。',
+        '- 连完后回到费曼笔记，直接回答新手朋友的开场提问！',
+      ].join('\n'),
+    },
+  ];
+  const W = 280, H = 160, COLS = 3, GAP_X = 110, GAP_Y = 95;
+  shuffled.forEach((item, idx) => {
+    const col = idx % COLS;
+    const row = Math.floor(idx / COLS);
+    const isScenario = item.kind === 'scenario';
+    nodes.push({
+      id: `${isScenario ? 'scenario' : 'concept'}-${idx + 1}`,
+      type: 'text',
+      x: col * (W + GAP_X),
+      y: row * (H + GAP_Y),
+      width: W,
+      height: H,
+      color: isScenario ? '2' : '5',
+      text: isScenario
+        ? `### 🔥 场景 / 反例\n${item.label}\n\n（拖线指向背后的根因概念）`
+        : `### ${item.label}\n\n（大白话直觉：……）`,
+    });
+  });
+  return { nodes, edges: [] };
+}
+
 function lib_canvas() { return lib_canvas; }
 Object.assign(lib_canvas, {
   parseModulesFromRoadmap,
   buildSkillCanvas,
   buildBookCanvas,
+  buildFeynmanCanvas,
+  extractFallbackConcepts,
+  cleanConceptLabel,
   validateCanvas,
 });
 module.exports = lib_canvas;

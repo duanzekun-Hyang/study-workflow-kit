@@ -418,6 +418,14 @@ function decideNext(info) {
   if (cards && cards.drafts && !cards.seen.audit) return { kind: 'cardAudit', label: `审 ${cards.drafts} 张新卡片（AI 根据错题写的草稿）` };
   if (cards && cards.due && !cards.seen.review) return { kind: 'cards', label: `刷 ${cards.due} 张到期卡片（约 ${Math.max(1, Math.round(cards.due * 0.5))} 分钟）` };
   if (due.length) return { kind: 'recall', label: `复习到期的 ${Math.min(due.length, info.reviewCap)} 项${due.length > info.reviewCap ? `（另有 ${due.length - info.reviewCap} 项顺延）` : ''}` };
+  if (typeof info.feynmanDoneStage === 'number') {
+    const step = skill ? 6 : 3;
+    const doneIntensive = (rows || []).filter((r) => /已测验|复习中|已掌握/.test(r.status)).length;
+    const stage = Math.floor(doneIntensive / step);
+    if (stage > 0 && info.feynmanDoneStage < stage) {
+      return { kind: 'feynmanMilestone', stage, label: `🧠 阶段费曼复述（第 ${stage} 阶段 · 约 10 分钟，可跳过）` };
+    }
+  }
   if (nextNo !== null) {
     const nn = String(nextNo).padStart(2, '0');
     if (!skill && nextPlan === '跳过') return { kind: 'skip', label: `跳过第 ${nn} 章（按阅读蓝图）`, no: nextNo };

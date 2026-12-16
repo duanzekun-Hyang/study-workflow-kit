@@ -106,3 +106,32 @@ body[data-study-mode] .study-status-pill::before {
   background: var(--study-accent);
   opacity: 0.85;
 }
+
+/* ---------- 认知排版增强：多栏对比 Callout + 已完成项视觉降噪 ---------- */
+/* 用法：> [!multi-column] 下嵌套 2~3 个任意子 callout，自动并排对比，窄屏自动折行 */
+.callout[data-callout="multi-column"] {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 12px 0;
+  box-shadow: none;
+}
+.callout[data-callout="multi-column"] > .callout-title {
+  display: none;
+}
+.callout[data-callout="multi-column"] > .callout-content {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0;
+  overflow: visible;
+}
+.callout[data-callout="multi-column"] > .callout-content > .callout {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+/* 视觉降噪：已勾选的完成标准柔和退后，把注意力留给未完成项与高把握错题 */
+body[data-study-mode] li.task-list-item[data-task="x"] {
+  opacity: 0.62;
+}

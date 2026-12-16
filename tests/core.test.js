@@ -141,6 +141,22 @@ test('decideNext: covers prep, roadmap, blueprint, skimReview, skip, cards, done
     prep: basePrep, skill: false, rows: [{ link: '章节/09', status: '未开始', no: 9 }],
     hasBlueprint: true, current: null, nextNo: 9, nextPlan: '跳过', due: [], quizzes: [],
   }).kind, 'skip');
+
+  // Milestone Feynman trigger: book mode every 3 completed chapters
+  const threeDone = [
+    { link: '章节/00', status: '已测验', no: 0 },
+    { link: '章节/01', status: '已掌握', no: 1 },
+    { link: '章节/02', status: '复习中', no: 2 },
+    { link: '章节/03', status: '未开始', no: 3 },
+  ];
+  assert.equal(core.decideNext({
+    prep: basePrep, skill: false, rows: threeDone, hasBlueprint: true,
+    current: null, nextNo: 3, due: [], quizzes: [], feynmanDoneStage: 0,
+  }).kind, 'feynmanMilestone');
+  assert.equal(core.decideNext({
+    prep: basePrep, skill: false, rows: threeDone, hasBlueprint: true,
+    current: null, nextNo: 3, due: [], quizzes: [], feynmanDoneStage: 1,
+  }).kind, 'next');
 });
 
 test('splitCardAnswer: handles explicit ||| separator and legacy single-line cards', () => {

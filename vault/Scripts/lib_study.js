@@ -117,7 +117,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.17.0';
+const VERSION = 'v3.18.1';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -660,6 +660,7 @@ async function reviewCards(tp, app, Notice, projectDir, name, today) {
         btn(row, '3 😎 很轻松', '', () => rate('easy'));
         const more = row.createEl('div'); more.style.marginTop = '8px';
         btn(more, '✏️ 这张卡写得不好，改一下', '', () => done({ edit: true }));
+        btn(more, '🗑 移出归档', '', () => done({ archive: true }));
         btn(more, '⏹ 结束', '', () => done(null));
         if (explain) {
           const exBox = box(explainWrap, '📖 详细讲解（不理解时往下看）');
@@ -688,6 +689,15 @@ async function reviewCards(tp, app, Notice, projectDir, name, today) {
       }, 80);
     });
     if (!r) break;
+    if (r.archive) {
+      await replaceCardLine(app, c.file, c.raw, null);
+      const archPath = `${P.dir}/归档.md`;
+      let af = app.vault.getAbstractFileByPath(archPath);
+      if (!af) af = await app.vault.create(archPath, '# 归档卡片\n\n> 已移出日常复习队列的卡片，随时可复制回正式卡库。\n\n');
+      await app.vault.process(af, (txt) => `${txt.trimEnd()}\n- ${today} ${c.raw.replace(SR_RE, '').trim()}\n`);
+      new Notice('🗑 已移出复习队列并归档到 卡片/归档.md', 4000);
+      continue;
+    }
     if (r.edit) {
       const e = await cardModal(tp, '✏️ 改这张卡', (m, done) => {
         const q = area(m.contentEl, '问题（正面）', c.q, 2);
@@ -1934,6 +1944,20 @@ ${ctx.moduleSection || '（请直接阅读 路线图.md 找到目标模块）'}
 5. 只修改 \`资料/参考/清单.json\`，不要修改 章节/、进度.md 或 准备.md。
 输出：用简洁列表汇报本模块新增/更新了几篇轨 A 事实源和几篇轨 B 教学源（每条写清 id、绑定课号、来源域名/仓库和用途），最后一行不要写 OPEN（脚本会自动接管执行 0-Token 本地抓取并打开目录）。`,
 
+  feynmanInit: (ctx) => header('费曼开场提问与原子概念提取', ctx) + `目标${ctx.unit}笔记：${ctx.filePath}
+请扮演一个聪明、好奇、但完全不懂专业术语的新手朋友，读取上面这篇笔记的「## 讲义」（读书模式读对应原文/双语对照），完成两件事（不要修改任何文件）：
+1. 先输出一个**接地气、带具体生活/工作场景的第 1 个开场提问**，让我有明确切入点开始讲（严禁笼统地说「请讲讲这一课」；要像真实朋友一样问出最让人困惑的核心因果，例如「Windows 插硬盘直接多出 D 盘，为什么 Linux 还得折腾分区、文件系统和挂载点？」），严格按如下格式：
+> [!question] 🙋 新手朋友开场提问
+> （80～140 字的具体场景提问，只问 1 个最核心的主线问题）
+
+2. 紧接着输出一段用于生成「费曼拓扑白板」的 JSON（严格包裹在标记内）：
+===CONCEPTS_JSON===
+{
+  "concepts": ["6 到 8 个细粒度原子概念/机制名（严禁带一、二、1. 等序号！严禁出现讲义/实操任务/自动验收等模板外壳词！每个控制在 2～14 字）"],
+  "scenarios": ["2 个本章最典型的真实故障现象或反例场景（每个 12～28 字，用来倒逼学习者连向背后的根因概念）"]
+}
+===END_CONCEPTS_JSON===`,
+
   lintFix: (ctx) => header('质检定向修补', ctx) + `刚刚生成的文件 ${ctx.targetPath} 未通过本地 0-Token 质检门禁，发现以下硬性违规：
 ${ctx.lintErrors}
 
@@ -2422,11 +2446,13 @@ async function gatherInfo(app, ctx, filePath) {
     };
   }
   const next = rows.find((r) => r.status === '未开始' && r.no !== null);
+  const feynmanDoneStage = (progress.match(/阶段费曼/g) || []).length;
   return {
     prep: ctx.prep, skill, rows, due: dueReviews(progress, today), gapDays: ctx.gapDays || 0, resumeDays: S.resumeDays, reviewCap: S.reviewCap,
     todayHead: (await app.vault.adapter.read(rel('今日.md')).catch(() => '')).split('\n')[0], today, quizzes, books,
     hasRoadmap: await app.vault.adapter.exists(rel('路线图.md')),
     blueprint, hasBlueprint,
+    feynmanDoneStage,
     current, nextNo: next ? next.no : (rows.length ? null : 1),
     nextPlan: next && blueprint[next.no] ? blueprint[next.no].plan : '精读',
     cards: { ...(await cardCounts(app, projectDir, ctx.name, today).catch(() => ({ drafts: 0, due: 0, total: 0 }))), seen: cardsSeen(projectDir, today) },
@@ -2514,6 +2540,25 @@ async function continueLearning(tp, app, Notice, ctx, perform) {
       case 'cardAudit': return perform('cardAudit', null, { fromContinue: true });
       case 'cards': return perform('cards', null, { fromContinue: true });
       case 'recall': return perform('recall', null, { fromContinue: true });
+      case 'feynmanMilestone': {
+        const ans = await tp.system.suggester(
+          ['🧠 开始阶段费曼复述（含费曼拓扑白板，约 10 分钟）', '⏭ 本阶段先跳过（不阻塞下一课/章）'],
+          ['start', 'skip'], false, d.label,
+        );
+        if (!ans) return;
+        if (ans === 'skip') {
+          await appendLearningLog(app, ctx.projectDir, `${ctx.today} · 阶段费曼第 ${d.stage} 阶段（跳过）`);
+          new Notice('⏭ 已跳过本阶段费曼，继续推进下一课/章', 4000);
+          continue;
+        }
+        const doneRows = info.rows.filter((r) => /已测验|复习中|已掌握/.test(r.status));
+        const lastRow = doneRows[doneRows.length - 1];
+        const target = lastRow ? app.vault.getAbstractFileByPath(`${lastRow.link}.md`) : null;
+        await appendLearningLog(app, ctx.projectDir, `${ctx.today} · 阶段费曼第 ${d.stage} 阶段（开始）`);
+        if (target) return startFeynman(tp, app, Notice, ctx.projectDir, target, ctx.name);
+        new Notice('找不到最近已学章节笔记，请在章节笔记内手动触发费曼讲解', 6000);
+        return;
+      }
       case 'practice': {
         await app.workspace.getLeaf(true).openFile(d.file);
         const detail = d.check && d.check.ran && d.check.pass !== null ? `（验收 ${d.check.pass}/${d.check.total}）` : '';
@@ -2646,6 +2691,19 @@ async function study(tp, presetAction) {
     if (action === 'refs') return refsMenu(tp, app, Notice, ctx, perform);
     if (action === 'progress') { const p = app.vault.getAbstractFileByPath(rel('进度.md')); if (p) await app.workspace.getLeaf(true).openFile(p); else new Notice('找不到 进度.md'); return; }
     if (action === 'panel') { const f = await writeFile(app, rel('学习面板.md'), await buildPanelMd(app, ctx)); await app.workspace.getLeaf(true).openFile(f); return; }
+    if (action === 'scene') {
+      const sp = app.plugins && app.plugins.plugins && app.plugins.plugins['study-panel'];
+      if (!sp || typeof sp.applySceneLayout !== 'function') {
+        new Notice('请先在「设置 → 第三方插件」启用并重载「学习面板（study-panel）」插件', 8000);
+        return;
+      }
+      const picked = await tp.system.suggester(
+        ['📖 读书沉浸（收起左栏 + 右侧分屏对照）', '🛠 技能实战（展开双栏 + 学习面板）', '🎯 极简复习（收起双栏，全屏专注）'],
+        ['reading', 'skill', 'focus'], false, '选择场景布局（Esc 取消）',
+      );
+      if (picked) await sp.applySceneLayout(picked);
+      return;
+    }
     if (action === 'map') { await generateProjectCanvas(app, Notice, ctx, true); return; }
     if (action === 'new') return newProject(tp, app, Notice);
     if (action === 'upgrade') return upgradeProject(app, Notice, projectDir, claudeMd, skill);
@@ -2839,6 +2897,7 @@ async function study(tp, presetAction) {
     }
     items.push(['☀️ 今日学习（排好今天的计划）', 'today']);
     items.push(['💬 给 AI 留言（让它修改笔记、调整计划…）', 'message']);
+    items.push(['🖥️ 切换场景布局（读书沉浸 / 技能实战 / 极简复习）', 'scene']);
     const nFix = await fixCount(app);
     items.push([`⋯ 更多${nFix ? `（待修清单 ${nFix} 条，有空再看）` : ''}`, 'more']);
   } else {
@@ -2975,8 +3034,13 @@ async function gradeQuestionInner(app, Notice, ctx, file, ph) {
     }
   }
   const end = feynman ? null : parseEndSections(body);
+  // 高把握错误（把握 ≥4 且判 ❌）：脚本确定性追加 1 句话错因归因，打断浅层浏览
+  const hiWrongNote = (!feynman && ctx.answerKind === 'normal' && judgeOf(body) === '❌' && Number(ctx.confidence) >= 4 && !body.includes('高把握错因归因'))
+    ? '\n\n> [!warning] ✍️ 高把握错因归因（用 1 句话写下，打断浅层浏览）\n> 我刚才为什么以为自己是对的？\n> - 我的错因：'
+    : '';
   // 结束时 AI 输出的「测验总结 / 薄弱点 / 卡片」不直接放进文件，由脚本整理后写入
-  await replaceOrAppend(app, file, ph, withTemplate(feynman || !finished ? body : end.feedback || (ctx.answerKind === 'end' ? '> [!info] 测验提前结束' : '（这一题没有单独的反馈）'), ctx.stuckParts));
+  const mainFeedback = (feynman || !finished ? body : end.feedback || (ctx.answerKind === 'end' ? '> [!info] 测验提前结束' : '（这一题没有单独的反馈）')) + hiWrongNote;
+  await replaceOrAppend(app, file, ph, withTemplate(mainFeedback, ctx.stuckParts));
   await flushEditors(app, file);
   if (!feynman && ctx.answerKind === 'normal') {
     const j = judgeOf(body);
@@ -3174,16 +3238,73 @@ async function runAction(app, Notice, tp, action, ctx, file) {
   else if (action === 'sync' || action === 'message') await open('助手消息.md');
 }
 
-async function startFeynman(tp, app, Notice, projectDir, file) {
+async function startFeynman(tp, app, Notice, projectDir, file, projectName) {
   const rel = (p) => (projectDir ? `${projectDir}/${p}` : p);
   if (!app.vault.getAbstractFileByPath(rel('测验'))) await app.vault.createFolder(rel('测验'));
-  const p = rel(`测验/${safeName(file.basename)} 费曼 ${tp.date.now('YYYYMMDD-HHmm')}.md`);
+  const stamp = tp.date.now('YYYYMMDD-HHmm');
+  const baseName = `${safeName(file.basename)} 费曼 ${stamp}`;
+  const cp = rel(`测验/${baseName}-拓扑.canvas`);
+  const ph = '> [!abstract] ⏳ 新手朋友正在构思第 1 个开场提问与原子概念白板……（几秒钟就好）';
+  const p = rel(`测验/${baseName}.md`);
   const f = await app.vault.create(p, ['---', 'type: 测验', 'kind: 费曼', `chapter: "[[${file.path.replace(/\.md$/, '')}]]"`,
     `created: ${tp.date.now('YYYY-MM-DD HH:mm')}`, 'status: 进行中', '---',
     '> [!tip] 费曼讲解', `> 假设你要把 [[${file.path.replace(/\.md$/, '')}]] 讲给一个完全不懂的朋友听：不看材料，用大白话，讲清「是什么、为什么、怎么用」，可以举例子。`,
-    '> 写完按 **Ctrl+Shift+S → 提交回答**。AI 会扮演这个朋友追问 3 次，最后告诉你哪里没讲清。写「结束」可提前结束。',
-    '', '## 我的讲解', '', '**我的回答：**', '', ''].join('\n'));
+    `> 🗺️ **费曼拓扑白板（打乱的原子概念 + 故障场景）**：[[${cp}]]（可先拉线建构因果关系，再回来回答下方开场提问）`,
+    '> 回答完按 **Ctrl+Shift+S → ✅ 提交回答**。AI 会扮演这个朋友继续追问 3 轮，最后给出讲解总结。写「结束」可提前结束。',
+    '', '## 第 1 轮：新手开场提问', '', ph, '', '**我的回答：**', '', ''].join('\n'));
   await app.workspace.getLeaf(true).openFile(f);
+
+  const cwd = path.join(app.vault.adapter.getBasePath(), projectDir || '');
+  const srcText = await app.vault.cachedRead(file).catch(() => '');
+  const claudeMd = await app.vault.adapter.read(rel('CLAUDE.md')).catch(() => '');
+  const skill = isSkillMode(claudeMd);
+  const initCtx = {
+    today: tp.date.now('YYYY-MM-DD'),
+    projectDir: projectDir || '',
+    skill,
+    unit: skill ? '课' : '章',
+    filePath: file.path,
+    envLine: '',
+  };
+
+  let opening = `> [!question] 🙋 新手朋友开场提问\n> 我刚听说你在学「${file.basename}」，但我完全是外行——你能用大白话先告诉我，这一${initCtx.unit}到底在解决什么真实痛点、核心机制是怎么串起来的吗？`;
+  let concepts = [];
+  let scenarios = [];
+  try {
+    const out = await runClaude(ACTIONS.feynmanInit(initCtx), cwd, {
+      edit: false, minutes: 3, model: S.gradeModel, progressTitle: `${S.ai} · 构思费曼开场提问与白板`,
+    });
+    const raw = parseOutput(out).body || '';
+    const jm = raw.match(/===CONCEPTS_JSON===([\s\S]*?)===END_CONCEPTS_JSON===/);
+    if (jm) {
+      const jsonStr = jm[1].trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+      const parsed = JSON.parse(jsonStr);
+      if (Array.isArray(parsed.concepts)) concepts = parsed.concepts;
+      if (Array.isArray(parsed.scenarios)) scenarios = parsed.scenarios;
+    }
+    const cleanOpening = raw.replace(/===CONCEPTS_JSON===[\s\S]*?===END_CONCEPTS_JSON===/g, '').trim();
+    if (cleanOpening) opening = cleanOpening;
+  } catch (_) {}
+
+  if (!concepts.length && CANVAS && CANVAS.extractFallbackConcepts) {
+    const fb = CANVAS.extractFallbackConcepts(srcText);
+    concepts = fb.concepts;
+    if (!scenarios.length) scenarios = fb.scenarios;
+  }
+  if (CANVAS && CANVAS.buildFeynmanCanvas) {
+    const fc = CANVAS.buildFeynmanCanvas({
+      name: projectName || (projectDir || '').split('/').pop() || '学习',
+      unitTitle: file.basename,
+      concepts,
+      scenarios,
+      seed: `${file.basename}-${stamp}`,
+    });
+    if (!CANVAS.validateCanvas || CANVAS.validateCanvas(fc).ok) {
+      await writeFile(app, cp, JSON.stringify(fc, null, 2));
+    }
+  }
+  await replaceOrAppend(app, f, ph, opening);
+  new Notice('🙋 新手朋友已经发问，原子概念拓扑白板也已就绪', 6000);
 }
 
 // ---------- 实操验收 ----------

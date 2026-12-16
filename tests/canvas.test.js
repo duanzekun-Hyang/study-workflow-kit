@@ -76,6 +76,29 @@ test('validateCanvas catches non-integer coordinates, broken edge endpoints, and
   assert.ok(v.errors.some((e) => e.includes('toNode')));
 });
 
+test('buildFeynmanCanvas: strips boilerplate & numbering, shuffles atomic concepts + orange scenario cards, non-truncating height', () => {
+  const fc = canvasLib.buildFeynmanCanvas({
+    name: 'linux运维', unitTitle: '07-磁盘分区与挂载',
+    concepts: ['讲义', '实操任务', '自动验收', '我的实操记录', '一、块设备', '二、分区表', '3. 文件系统', '4. 挂载点', 'UUID', 'inode'],
+    scenarios: ['磁盘还有 20G 但报 No space left on device', '重启后数据盘失联进 emergency mode'],
+    seed: 'test-seed-07',
+  });
+  const v = canvasLib.validateCanvas(fc);
+  assert.equal(v.ok, true, JSON.stringify(v.errors));
+  assert.equal(fc.edges.length, 0);
+  const guide = fc.nodes.find((n) => n.id === 'feynman-guide');
+  assert.ok(guide.height >= 180);
+  const cards = fc.nodes.filter((n) => n.id !== 'feynman-guide');
+  assert.equal(cards.length, 8); // 6 clean concepts + 2 scenarios (4 boilerplate stripped!)
+  for (const card of cards) {
+    assert.ok(card.height >= 150);
+    assert.doesNotMatch(card.text, /讲义|实操任务|自动验收|我的实操记录/);
+    assert.doesNotMatch(card.text, /^###\s+[一二三四0-9]+[、.]/m);
+  }
+  assert.equal(cards.filter((c) => c.color === '5').length, 6);
+  assert.equal(cards.filter((c) => c.color === '2').length, 2);
+});
+
 test('real vault regression: linux运维 (32 lessons) builds a valid JSON Canvas 1.0', () => {
   const base = 'E:/Obsidian_files/study-with-ai/学习/linux运维';
   if (!fs.existsSync(path.join(base, '进度.md'))) return;
