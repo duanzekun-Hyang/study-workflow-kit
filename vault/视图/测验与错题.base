@@ -1,0 +1,50 @@
+filters:
+  and:
+    - 'file.inFolder("学习")'
+    - 'type == "测验"'
+
+properties:
+  project:
+    displayName: 项目
+  unit:
+    displayName: 课/章
+  kind:
+    displayName: 测验类型
+  status:
+    displayName: 状态
+  score:
+    displayName: 得分
+  high_conf_wrong:
+    displayName: 高把握错题
+  settled:
+    displayName: 结算日期
+  chapter:
+    displayName: 对应章节
+
+views:
+  - type: table
+    name: "高把握错题雷达"
+    filters:
+      and:
+        - 'high_conf_wrong > 0'
+    order:
+      - project
+      - unit
+      - file.name
+      - high_conf_wrong
+      - score
+      - settled
+
+  - type: table
+    name: "全部测验记录"
+    groupBy:
+      property: project
+      direction: ASC
+    order:
+      - settled
+      - unit
+      - file.name
+      - kind
+      - score
+      - high_conf_wrong
+      - status

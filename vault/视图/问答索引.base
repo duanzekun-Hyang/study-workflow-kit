@@ -1,0 +1,44 @@
+filters:
+  and:
+    - 'file.inFolder("学习")'
+    - 'type == "提问"'
+
+properties:
+  project:
+    displayName: 项目
+  unit:
+    displayName: 课/章
+  mode:
+    displayName: 提问方式
+  reviewed:
+    displayName: 已同步
+  created:
+    displayName: 创建时间
+  source:
+    displayName: 来源笔记
+
+views:
+  - type: table
+    name: "待同步提问"
+    filters:
+      and:
+        - 'reviewed == false'
+    order:
+      - project
+      - unit
+      - file.name
+      - mode
+      - created
+
+  - type: table
+    name: "全部问答（按项目与章节）"
+    groupBy:
+      property: project
+      direction: ASC
+    order:
+      - unit
+      - file.name
+      - mode
+      - reviewed
+      - created
+      - source

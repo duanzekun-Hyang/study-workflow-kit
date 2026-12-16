@@ -109,7 +109,12 @@ function parseEndSections(body) {
 
 const cellsOf = (line) => line.split('|');
 
-// 进度表结算：支持读后测验、复习打卡、以及读书模式「已略读 / 已跳过」
+// 进度表结算：支持读后测验（兼容自定义复习周期）、复习打卡、以及读书模式「已略读 / 已跳过」
+function parseReviewDays(spec) {
+  const nums = String(spec || '').split(/[,，\s/]+/).map((x) => Number(x.trim())).filter((n) => Number.isFinite(n) && n > 0 && n <= 365);
+  return nums.length ? [...new Set(nums)].sort((a, b) => a - b).slice(0, 4) : null;
+}
+
 function settleProgressText(progress, o) {
   const lines = String(progress || '').split('\n');
   const norm = (s) => String(s || '').replace(/\.md$/, '').trim();
@@ -130,7 +135,13 @@ function settleProgressText(progress, o) {
     const i = rowIdx(o.chapter);
     if (i !== -1) {
       const c = c10(cellsOf(lines[i]));
-      c[2] = ' 已测验 '; c[3] = ` ${o.today} `; c[4] = ` ${addDays(o.today, 1)} `; c[5] = ` ${addDays(o.today, 3)} `; c[6] = ` ${addDays(o.today, 7)} `; c[7] = ` ${addDays(o.today, 14)} `; c[8] = ` ${o.score} `;
+      const days = Array.isArray(o.reviewDays) && o.reviewDays.length ? o.reviewDays : [1, 3, 7, 14];
+      const slots = ['—', '—', '—', '—'];
+      const offset = Math.max(0, 4 - days.length);
+      days.slice(0, 4).forEach((d, idx) => { slots[offset + idx] = addDays(o.today, d); });
+      c[2] = ' 已测验 '; c[3] = ` ${o.today} `;
+      c[4] = ` ${slots[0]} `; c[5] = ` ${slots[1]} `; c[6] = ` ${slots[2]} `; c[7] = ` ${slots[3]} `;
+      c[8] = ` ${o.score} `;
       lines[i] = c.join('|'); changed.push(o.chapter);
     }
   } else {
@@ -141,10 +152,17 @@ function settleProgressText(progress, o) {
       if (i === -1 || !k) continue;
       const c = c10(cellsOf(lines[i]));
       const cur = (c[k] || '').trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(cur)) continue;
-      c[k] = ` ${cur} ✅ `;
-      if (cur < o.today) { let base = o.today; for (let j = k + 1; j <= 7; j++) { base = addDays(base, gap[j]); c[j] = ` ${base} `; } }
-      const done = [4, 5, 6, 7].every((j) => /✅/.test(c[j] || ''));
+      if (!/^\d{4}-\d{2}-\d{2}(?:\s*⏭)?$/.test(cur)) continue;
+      const dateOnly = cur.slice(0, 10);
+      c[k] = ` ${dateOnly} ✅ `;
+      if (dateOnly < o.today) {
+        let base = o.today;
+        for (let j = k + 1; j <= 7; j++) {
+          if (/^\s*—\s*$/.test(c[j] || '')) continue;
+          if (/^\s*\d{4}-\d{2}-\d{2}\s*$/.test(c[j] || '')) { base = addDays(base, gap[j]); c[j] = ` ${base} `; }
+        }
+      }
+      const done = [4, 5, 6, 7].every((j) => /✅|—/.test(c[j] || ''));
       c[2] = done && !(o.weak || []).length ? ' 已掌握 ' : ' 复习中 ';
       lines[i] = c.join('|'); changed.push(r.link);
     }
@@ -166,10 +184,144 @@ function settleProgressText(progress, o) {
   return { text, changed };
 }
 
+// 跳过本次到期复习：在进度表对应格标 ⏭（不再骚扰开新课），并登记到「## 跳过的复习（有空补回）」
+function skipDueReviews(progress, items, today) {
+  const lines = String(progress || '').split('\n');
+  const norm = (s) => String(s || '').replace(/\.md$/, '').trim();
+  const col = { 'D+1': 4, 'D+3': 5, 'D+7': 6, 'D+14': 7 };
+  const skipped = [];
+  for (const r of items || []) {
+    const k = col[r.which];
+    const i = lines.findIndex((l) => /^\|\s*\[\[/.test(l) && norm((l.match(/\[\[([^\]|]+)/) || [])[1]) === norm(r.link));
+    if (i === -1 || !k) continue;
+    const c = cellsOf(lines[i]);
+    if (c.length < 10) continue;
+    const cur = (c[k] || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cur)) continue;
+    c[k] = ` ${cur} ⏭ `;
+    lines[i] = c.join('|');
+    skipped.push({ link: norm(r.link), which: r.which, origDate: cur, skippedDate: today });
+  }
+  let text = lines.join('\n');
+  if (!skipped.length) return { text, skipped };
+  const secHead = '## 跳过的复习（有空补回）';
+  if (!text.includes(secHead)) {
+    const block = `\n${secHead}\n| 课程 | 复习节点 | 原定日期 | 跳过日期 | 状态 |\n|---|---|---|---|---|\n`;
+    const logIdx = text.indexOf('\n## 学习日志');
+    text = logIdx !== -1 ? text.slice(0, logIdx) + block + text.slice(logIdx) : text.trimEnd() + '\n' + block;
+  }
+  const m = text.match(/## 跳过的复习（有空补回）\n(?:[^|\n#][^\n]*\n|\n)*(\|[^\n]*\n\|[-| ]+\|(?:\n(?:\|[^\n]*\n?)*)?)/);
+  if (m) {
+    let table = m[1].replace(/\n?$/, '\n');
+    for (const s of skipped) {
+      const sig = `| [[${s.link}]] | ${s.which} | ${s.origDate} |`;
+      if (table.includes(sig)) continue;
+      table += `${sig} ${s.skippedDate} | 待补 |\n`;
+    }
+    text = text.replace(m[1], () => table);
+  }
+  return { text, skipped };
+}
+
+function parseSkippedReviews(progress) {
+  const m = String(progress || '').replace(/\r/g, '').match(/## 跳过的复习（有空补回）\n([\s\S]*?)(?=\n## |$)/);
+  if (!m) return [];
+  const out = [];
+  for (const line of m[1].split('\n')) {
+    if (!/^\|\s*\[\[/.test(line)) continue;
+    const c = line.split('|').map((x) => x.trim());
+    if (c.length < 6 || c[5] !== '待补') continue;
+    const link = (c[1].match(/\[\[([^\]|]+)/) || [])[1];
+    if (link) out.push({ link, which: c[2], date: c[3], skippedDate: c[4] });
+  }
+  return out;
+}
+
+// 卡片背面拆分为「上方精炼核心答案 + 下方详细讲解」，100% 兼容旧卡
+function splitCardAnswer(rawAnswer) {
+  const raw = String(rawAnswer || '').replace(/\r/g, '').trim();
+  if (!raw) return { answer: '', explain: '' };
+  const explicit = raw.split(/\s*\|\|\|\s*|\s*<br>\s*---+\s*<br>\s*|\s*【讲解】[：:]?\s*/);
+  if (explicit.length >= 2) {
+    return { answer: explicit[0].trim(), explain: explicit.slice(1).join('\n').trim() };
+  }
+  if (raw.length <= 28) return { answer: raw, explain: '' };
+  const m = raw.match(/^([^。；\n]{4,48}?)(?:([：:])\s*(.+)|[（(]([^）)]{6,})[）)]\s*(.*)|([。；])\s*(.+))$/);
+  if (m) {
+    if (m[2] && m[3]) return { answer: m[1].trim(), explain: m[3].trim() };
+    if (m[4]) return { answer: m[1].trim(), explain: (m[4] + (m[5] ? ' ' + m[5] : '')).trim() };
+    if (m[6] && m[7]) return { answer: (m[1] + m[6]).trim(), explain: m[7].trim() };
+  }
+  return { answer: raw, explain: '' };
+}
+
+// 从实操验收结果中提取 ❌ 失败项，生成按「课号+任务号」强去重的薄弱点与双段卡片草稿
+function extractCheckMistakes(checkMd, lessonNo) {
+  const nn = String(lessonNo || '').padStart(2, '0');
+  const lines = String(checkMd || '').replace(/\r/g, '').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^-\s*❌\s*(任务\s*\d+)[：:]\s*(.+)$/);
+    if (!m) continue;
+    const taskId = m[1].replace(/\s+/g, '');
+    const taskDesc = m[2].trim();
+    let hint = '';
+    if (i + 1 < lines.length) {
+      const hm = lines[i + 1].match(/^\s*-\s*提示[：:]\s*(.+)$/);
+      if (hm) hint = hm[1].trim();
+    }
+    const key = `[L${nn}-${taskId}]`;
+    const weakPoint = `${key} 第 ${nn} 课实操${taskId}未通过（${taskDesc}）：${hint || '需核对实操步骤与验收标准'}`;
+    const cardQ = `第 ${nn} 课实操${taskId}（${taskDesc.slice(0, 36)}）易错点是什么？`;
+    const cardA = `${hint ? hint.slice(0, 48) : '核对实操输出与权限/格式'} ||| ${key} 实操验收要求：${taskDesc}。上次报错提示：${hint || '见对应验收结果文件'}`;
+    out.push({ key, taskId, taskDesc, hint, weakPoint, cardDraft: `${cardQ}::${cardA}` });
+  }
+  return out;
+}
+
+// 聚合某一课在历史轮次中暴露的四源薄弱信号（薄弱点表 + 实操失败 + 划线提问 + 低 ease 难卡）
+function collectLessonWeakness(lessonNo, opts = {}) {
+  const nn = String(lessonNo || '').padStart(2, '0');
+  const num = Number(lessonNo);
+  const titleKw = String(opts.lessonTitle || '').replace(/^\d+-/, '').trim();
+  const matchLesson = (s) => {
+    const txt = String(s || '');
+    if (new RegExp(`(?:^|[/\\s\\[L])${nn}[-课]`).test(txt)) return true;
+    if (titleKw && titleKw.length >= 3 && txt.includes(titleKw.slice(0, 4))) return true;
+    return false;
+  };
+  const weakPoints = [];
+  const wkSec = (String(opts.progress || '').replace(/\r/g, '').match(/## 薄弱点\n([\s\S]*?)(?=\n## |$)/) || [])[1] || '';
+  for (const line of wkSec.split('\n')) {
+    if (!/^\|/.test(line) || /^\|\s*[-:]/.test(line) || /^\|\s*知识点/.test(line)) continue;
+    const c = line.split('|').map((x) => x.trim());
+    if (c.length < 5 || c[4] !== '待巩固') continue;
+    if (matchLesson(c[1]) || matchLesson(c[2])) {
+      weakPoints.push({ text: c[1], source: c[2], highConf: /高把握错误/.test(c[1]) });
+    }
+  }
+  weakPoints.sort((a, b) => Number(b.highConf) - Number(a.highConf));
+  const failedChecks = extractCheckMistakes(opts.checkMd || '', num);
+  const qaTopics = (opts.qaEntries || []).filter((q) => matchLesson(q.source) || matchLesson(q.title)).slice(0, 8);
+  const hardCards = (opts.deckCards || []).filter((c) => (c.ease <= 230 || c.ivl <= 3) && (matchLesson(c.q) || matchLesson(c.a))).slice(0, 8);
+  return {
+    lessonNo: nn,
+    weakPoints,
+    failedChecks,
+    qaTopics,
+    hardCards,
+    totalSignals: weakPoints.length + failedChecks.length + qaTopics.length + hardCards.length,
+  };
+}
+
+function mainProgressTable(progress) {
+  return String(progress || '').replace(/\r/g, '').split(/\n##\s+(?:薄弱点|跳过的复习|把握校准|学习日志)/)[0];
+}
+
 function parseProgressRows(text) {
   const rows = [];
   const re = /^\|\s*\[\[([^\]|]+)\]\]\s*\|\s*([^|]*?)\s*\|/gm; let m;
-  while ((m = re.exec(String(text || '')))) {
+  while ((m = re.exec(mainProgressTable(text)))) {
     const base = m[1].split('/').pop();
     const no = (base.match(/^(\d+)/) || [])[1];
     rows.push({ link: m[1], status: m[2].trim(), no: no ? Number(no) : null, base });
@@ -206,8 +358,9 @@ function targetUnitNo(projectDir, filePath, rows) {
 
 function dueReviews(progress, today) {
   const due = [];
-  for (const line of String(progress || '').split('\n').filter((l) => /^\|\s*\[\[/.test(l))) {
+  for (const line of mainProgressTable(progress).split('\n').filter((l) => /^\|\s*\[\[/.test(l))) {
     const cells = line.split('|');
+    if (cells.length < 9) continue;
     const status = (cells[2] || '').trim();
     if (status === '已略读' || status === '已跳过') continue;
     const link = (line.match(/\[\[([^\]|]+)\]\]/) || [])[1];
@@ -292,7 +445,13 @@ Object.assign(lib_core, {
   parseQuizResults,
   scoreOf,
   parseEndSections,
+  parseReviewDays,
   settleProgressText,
+  skipDueReviews,
+  parseSkippedReviews,
+  splitCardAnswer,
+  extractCheckMistakes,
+  collectLessonWeakness,
   parseProgressRows,
   parseBlueprintRows,
   targetUnitNo,

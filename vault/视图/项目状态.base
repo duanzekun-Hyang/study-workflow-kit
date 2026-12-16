@@ -1,0 +1,27 @@
+filters:
+  and:
+    - 'file.inFolder("学习")'
+    - 'type == "学习项目"'
+
+properties:
+  mode:
+    displayName: 学习模式
+  book_profile:
+    displayName: 书型
+  source_language:
+    displayName: 原书语言
+  reading_language:
+    displayName: 阅读语言
+  schema_version:
+    displayName: 契约版本
+
+views:
+  - type: table
+    name: "所有学习项目"
+    order:
+      - file.folder
+      - mode
+      - book_profile
+      - source_language
+      - reading_language
+      - file.mtime

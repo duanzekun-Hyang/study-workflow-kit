@@ -466,11 +466,12 @@ function quietSettingsFile() {
 function buildCall(s, { edit = true, model = '' } = {}) {
   if (s.backend === 'agy') {
     // agy 后台非交互模式：用 stream-json 走 stdin/stdout（绕开 Windows 命令行长度限制和引号转义）。
-    // edit=true 时放行文件编辑与命令；edit=false 时保持只读审批模式（允许读文件，不静默写盘）。
+    // 注意：agy headless 默认处于 request-review 模式，任何需要审批的工具（包括模型列目录用的 run_command）
+    // 都会被自动拒绝，并导致 agy 以 exit code 0 + 空 response 直接中止。
+    // 因此后台非交互调用统一加 --dangerously-skip-permissions，只读约束由各动作提示词保证。
     const m = FAST.test(model) ? (s.agyFastModel || s.agyModel) : CLAUDE_ALIAS.test(model) || !model ? s.agyModel : model;
-    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands'];
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--dangerously-skip-permissions'];
     if (m) args.push('--model', m);
-    if (edit) args.push('--dangerously-skip-permissions');
     return { cmd: s.agyPath || 'agy', args, env: {} };
   }
   if (s.backend === 'dsh') {
@@ -572,7 +573,14 @@ function run(s, prompt, cwd, opts = {}) {
         const q = code !== 0 ? quotaError(s, text) : text.length < 400 ? quotaError(s, text, true) : null;
         if (q) return reject(q);
         if (code !== 0 && text.length < 400) return reject(new Error(text));
-        if (!text) return reject(new Error(`${label(s)} 没有返回内容`));
+        if (!text) {
+          const denied = result && Array.isArray(result.denied_actions) && result.denied_actions.length
+            ? `权限被拒：${result.denied_actions.map((a) => a.display_name || a.action).join(', ')}`
+            : '';
+          const tail = err.trim().split('\n').slice(-5).join(' ').trim();
+          const detail = [denied, tail].filter(Boolean).join('；');
+          return reject(new Error(detail ? `${label(s)} 没有返回内容（${detail}）` : `${label(s)} 没有返回内容`));
+        }
         return resolve(cleanOutput(text));
       }
       const text = out.trim();

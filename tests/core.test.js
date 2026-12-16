@@ -142,3 +142,88 @@ test('decideNext: covers prep, roadmap, blueprint, skimReview, skip, cards, done
     hasBlueprint: true, current: null, nextNo: 9, nextPlan: '跳过', due: [], quizzes: [],
   }).kind, 'skip');
 });
+
+test('splitCardAnswer: handles explicit ||| separator and legacy single-line cards', () => {
+  const s1 = core.splitCardAnswer('`-name` 选项 ||| 不加 `-name` 会被 find 当成起点路径报错');
+  assert.equal(s1.answer, '`-name` 选项');
+  assert.match(s1.explain, /起点路径/);
+
+  const s2 = core.splitCardAnswer('`/var/lib/app/log`：每个 `..` 退回上一级，`../` 退到 `/var/lib/app`，再进入 `log`。');
+  assert.equal(s2.answer, '`/var/lib/app/log`');
+  assert.match(s2.explain, /退回上一级/);
+
+  const s3 = core.splitCardAnswer('次数在前、内容在后');
+  assert.equal(s3.answer, '次数在前、内容在后');
+  assert.equal(s3.explain, '');
+});
+
+test('parseReviewDays & settleProgressText: supports low-frequency D+3/D+14/D+30 schedule', () => {
+  assert.deepEqual(core.parseReviewDays('3,14,30'), [3, 14, 30]);
+  const prog = [
+    '| 课程 | 状态 | 学习日期 | 复习 D+1 | 复习 D+3 | 复习 D+7 | 复习 D+14 | 测验得分 |',
+    '|---|---|---|---|---|---|---|---|',
+    '| [[章节/08-进程]] | 读前 |  |  |  |  |  |  |',
+    '',
+    '## 薄弱点',
+    '| 知识点 | 来源 | 发现日期 | 状态 |',
+    '|---|---|---|---|',
+  ].join('\n');
+  const r = core.settleProgressText(prog, {
+    kind: '读后', chapter: '章节/08-进程', today: '2026-12-16', score: '4/5',
+    weak: [], solid: [], quiz: '测验/08', reviewDays: [3, 14, 30],
+  });
+  assert.match(r.text, /\[\[章节\/08-进程\]\] \| 已测验 \| 2026-12-16 \| — \| 2026-12-19 \| 2026-12-30 \| 2027-01-15 \| 4\/5 \|/);
+  // D+1 slot is —, so dueReviews on 2026-12-17 returns empty, and on 2026-12-19 returns D+3
+  assert.deepEqual(core.dueReviews(r.text, '2026-12-17'), []);
+  assert.deepEqual(core.dueReviews(r.text, '2026-12-19'), [{ link: '章节/08-进程', date: '2026-12-19', which: 'D+3' }]);
+});
+
+test('skipDueReviews & parseSkippedReviews: marks cell with ⏭ and records into pending table', () => {
+  const prog = [
+    '| 课程 | 状态 | 学习日期 | 复习 D+1 | 复习 D+3 | 复习 D+7 | 复习 D+14 | 测验得分 |',
+    '|---|---|---|---|---|---|---|---|',
+    '| [[章节/02-文本]] | 复习中 | 2026-11-06 | 2026-11-07 ✅ | 2026-11-16 ✅ | 2026-12-13 | 2026-12-20 | 2/4 |',
+    '',
+    '## 学习日志',
+  ].join('\n');
+  const res = core.skipDueReviews(prog, [{ link: '章节/02-文本', which: 'D+7' }], '2026-12-16');
+  assert.equal(res.skipped.length, 1);
+  assert.match(res.text, /2026-12-13 ⏭/);
+  assert.match(res.text, /## 跳过的复习（有空补回）/);
+  // Marked ⏭ is no longer returned by dueReviews
+  assert.deepEqual(core.dueReviews(res.text, '2026-12-16'), []);
+  const pending = core.parseSkippedReviews(res.text);
+  assert.deepEqual(pending, [{ link: '章节/02-文本', which: 'D+7', date: '2026-12-13', skippedDate: '2026-12-16' }]);
+});
+
+test('extractCheckMistakes & collectLessonWeakness: extracts failed tasks and aggregates 4 sources', () => {
+  const checkMd = [
+    '# 第 07 课验收结果',
+    '- ❌ 任务2：findmnt --verify 校验通过',
+    '  - 提示：SwapSource 应为 /swapfile',
+  ].join('\n');
+  const mistakes = core.extractCheckMistakes(checkMd, 7);
+  assert.equal(mistakes.length, 1);
+  assert.equal(mistakes[0].key, '[L07-任务2]');
+  assert.match(mistakes[0].cardDraft, /\|\|\|/);
+
+  const progress = [
+    '## 薄弱点',
+    '| 知识点 | 来源 | 发现日期 | 状态 |',
+    '|---|---|---|---|',
+    '| [L07-任务2] SwapSource 写错（高把握错误） | [[学习/linux运维/实操/07-验收结果]] | 2026-12-16 | 待巩固 |',
+  ].join('\n');
+  const w = core.collectLessonWeakness(7, {
+    lessonTitle: '07-磁盘分区与挂载',
+    progress,
+    checkMd,
+    qaEntries: [{ title: '07-fstab 问题', source: '学习/linux运维/章节/07-磁盘分区与挂载' }],
+    deckCards: [{ q: '07课 swapfile 权限是多少？', a: '600', ease: 210, ivl: 2 }],
+  });
+  assert.equal(w.weakPoints.length, 1);
+  assert.equal(w.weakPoints[0].highConf, true);
+  assert.equal(w.failedChecks.length, 1);
+  assert.equal(w.qaTopics.length, 1);
+  assert.equal(w.hardCards.length, 1);
+  assert.equal(w.totalSignals, 4);
+});

@@ -1,5 +1,14 @@
 # 更新记录
 
+## 3.16.0（Obsidian 原生底座 + 0-Token 编译级质检门禁）
+- 问题：
+  1. Obsidian 原生核心插件 `bases` / `graph` / `canvas` / `webviewer` 未启用，历史 32 课与 33 篇平铺问答缺少统一 Properties，无法跨项目多维切片查看。
+  2. 讲义、测验与双语对照生成后缺少确定性本地校验，模型偶发漏折叠自测、断链、漏得分点或截断长章。
+- 怎么改：
+  - **原生底座与 4 个 `.base` 数据库视图**：`install.ps1` 自动开启 `bases` / `graph` / `canvas` / `webviewer` 并同步 `学习视图/` 下 4 个纯文本数据库视图（`学习总枢.base`、`问答索引.base`、`测验与错题.base`、`项目状态.base`）。
+  - **标准化 Properties 与无损回填**：`ask_claude.js` 问答自动写入 `project` / `unit` 并加 `[序号]` 文件名前缀；`settleQuiz` 结算回写 `quiz_score`、`next_review`、`high_conf_wrong`；新增幂等无损回填脚本 `tools/backfill_props.js`。
+  - **0-Token 质检门禁与 1 次定向自愈**：新增 `vault/Scripts/lib_lint.js` 与 `tests/lint.test.js`，在 `lib_study.js` 生成讲义、双语对照与测验后自动执行不变量校验，发现硬性违规自动触发最多 1 次局部定向修补（`ACTIONS.lintFix`），不重写全文、不阻塞学习。
+
 ## 3.14.0（读书模式一等公民：段落中英对照、阅读蓝图、书型脚手架、阅读块、读中批注与 `study-panel` v1.2.0）
 - 问题：
   1. 读书模式此前只做技能模式减法，缺乏检视阅读分流（精读/略读/跳过）、书型差异化支架、长章切片与读中批注回流，且英文原版书对纯中文学习者存在语言阻塞。

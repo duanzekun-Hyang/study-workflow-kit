@@ -222,7 +222,10 @@ async function ask_claude(tp) {
   const cwd = path.join(vaultBase, projectDir);
 
   if (!app.vault.getAbstractFileByPath(saveFolder)) await app.vault.createFolder(saveFolder);
-  const base = `${saveFolder}/${safeName(selection)} ${tp.date.now('YYYYMMDD-HHmmss')}`;
+  const projectName = projectDir ? projectDir.split('/').pop() : '';
+  const unitNo = (String(tp.file.title || '').match(/^(\d+)/) || [])[1] || '';
+  const prefix = unitNo ? `[${unitNo}] ` : '';
+  const base = `${saveFolder}/${prefix}${safeName(selection)} ${tp.date.now('YYYYMMDD-HHmmss')}`;
   let filePath = base;
   for (let n = 2; app.vault.getAbstractFileByPath(`${filePath}.md`); n++) filePath = `${base}-${n}`;
 
@@ -230,7 +233,10 @@ async function ask_claude(tp) {
   const yamlLink = `[[${sourcePath}|${tp.file.title}]]`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const quoted = selection.split('\n').map((l) => '> ' + l).join('\n');
   const file = await app.vault.create(`${filePath}.md`, [
-    '---', 'type: 提问', `mode: ${mode.name}`, `source: "${yamlLink}"`,
+    '---', 'type: 提问',
+    ...(projectName ? [`project: ${JSON.stringify(projectName)}`] : []),
+    ...(unitNo ? [`unit: ${JSON.stringify(unitNo)}`] : []),
+    `mode: ${mode.name}`, `source: "${yamlLink}"`,
     `created: ${tp.date.now('YYYY-MM-DD HH:mm')}`, 'reviewed: false', '---',
     '## 原文', quoted, '', '## 问题', question, '', `## ${S.AI.label(S)} 的回答`, PLACEHOLDER, '',
   ].join('\n'));

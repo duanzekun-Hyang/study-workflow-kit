@@ -80,6 +80,33 @@ if (Test-Path -LiteralPath $SnippetSrc) {
   Write-Host '  ✓ 样式片段 study-mode.css（可在「设置 → 外观 → CSS 代码片段」一键开关）'
 }
 
+# 同步原生 Bases 数据库视图（学习视图/*.base）
+$ViewsSrc = Join-Path $Src '视图'
+$ViewsDst = Join-Path $Vault '学习视图'
+if (Test-Path -LiteralPath $ViewsSrc) {
+  Copy-Folder $ViewsSrc $ViewsDst
+  Write-Host '  ✓ 学习视图（原生 Bases 数据库视图：学习总枢 / 问答索引 / 测验与错题 / 项目状态）'
+}
+
+# 启用 Obsidian 原生核心插件（bases / graph / canvas / webviewer），不改动用户其他插件开关
+$CorePluginsPath = Join-Path $Vault '.obsidian\core-plugins.json'
+if (Test-Path -LiteralPath $CorePluginsPath) {
+  try {
+    $cpObj = Get-Content -LiteralPath $CorePluginsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $cpChanged = $false
+    foreach ($k in @('bases', 'graph', 'canvas', 'webviewer')) {
+      if ($null -eq $cpObj.$k -or $cpObj.$k -ne $true) {
+        $cpObj | Add-Member -NotePropertyName $k -NotePropertyValue $true -Force
+        $cpChanged = $true
+      }
+    }
+    if ($cpChanged) {
+      [IO.File]::WriteAllText($CorePluginsPath, ($cpObj | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+      Write-Host '  ✓ 已开启 Obsidian 原生核心插件：bases / graph / canvas / webviewer（重载生效）'
+    }
+  } catch {}
+}
+
 # Claude Code 的 /study-book 技能（Claude 和 DeepSeek 后端在终端里可用；Codex 用「学习工作流指令/导入书籍.md」）
 $Skill = Join-Path $env:USERPROFILE '.claude\skills\study-book'
 Copy-Folder (Join-Path $Root 'claude\skills\study-book') $Skill
