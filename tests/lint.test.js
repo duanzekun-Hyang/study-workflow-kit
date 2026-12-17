@@ -119,6 +119,15 @@ test('Obsidian Bases (.base) schema: every filters block uses and/or/not (never 
       assert.ok(nm && nm[1].length > baseIndent, `${name}:${i + 1} filters block is empty`);
       assert.match(nm[2], /^(and|or|not):/, `${name}:${i + 1} filters must use and/or/not key, got: ${nm[2]}`);
     }
+    for (let i = 0; i < lines.length; i++) {
+      const sm = lines[i].match(/^(\s*)sort:\s*$/);
+      if (!sm) continue;
+      const baseIndent = sm[1].length;
+      const next = lines.slice(i + 1).find((l) => l.trim() && !l.trim().startsWith('#')) || '';
+      const nm = next.match(/^(\s*)(.*)$/);
+      assert.ok(nm && nm[1].length > baseIndent, `${name}:${i + 1} sort block is empty`);
+      assert.match(nm[2], /^-\s+property:\s+\S+/, `${name}:${i + 1} sort items must start with "- property:", got: ${nm[2]}`);
+    }
   }
 });
 

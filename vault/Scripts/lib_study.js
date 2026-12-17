@@ -17,6 +17,7 @@ const os = require('os');
 let CORE = null;
 let LINT = null;
 let CANVAS = null;
+let INDEX = null;
 let JUDGE, JUDGE_SCORE, isNone, isEmpty, notShellEnv, addDays, daysBetween, fmtScore,
   parseFrontmatter, getMode, isSkillMode, getBookMeta, extractRubric, judgeOf,
   parseQuizResults, scoreOf, parseEndSections, parseReviewDays, settleProgressText,
@@ -58,7 +59,16 @@ function loadCanvas(app) {
   CANVAS = require(file);
   return CANVAS;
 }
-if (typeof __dirname !== 'undefined') { try { loadCore(null); loadLint(null); loadCanvas(null); } catch (_) {} }
+function loadIndex(app) {
+  const tpl = app && app.plugins && app.plugins.plugins && app.plugins.plugins['templater-obsidian'];
+  const folder = (tpl && tpl.settings && tpl.settings.user_scripts_folder) || 'Scripts';
+  const base = app && app.vault && app.vault.adapter ? app.vault.adapter.getBasePath() : null;
+  const file = base ? path.join(base, folder, 'lib_index.js') : path.join(__dirname, 'lib_index.js');
+  try { delete require.cache[require.resolve(file)]; } catch (_) {}
+  INDEX = require(file);
+  return INDEX;
+}
+if (typeof __dirname !== 'undefined') { try { loadCore(null); loadLint(null); loadCanvas(null); loadIndex(null); } catch (_) {} }
 const DEFAULTS = { studyRoot: '学习', quizQuestions: 5, gradeModel: '', askModel: 'haiku', autoSnapshot: true, checkMode: '粘贴', sshHost: '', checkShell: 'bash', reviewCap: 6, reviewIntervals: '3,14,30', resumeDays: 3, auditBatch: 8, lastProject: '' };
 const KEYS = { 项目文件夹: 'studyRoot', 测验题数: 'quizQuestions', 批改模型: 'gradeModel', 划线提问模型: 'askModel', 自动快照: 'autoSnapshot', 验收方式: 'checkMode', SSH主机: 'sshHost', 每日复习上限: 'reviewCap', 复习周期: 'reviewIntervals', 中断提醒天数: 'resumeDays', 审卡每批: 'auditBatch', 上次项目: 'lastProject' };
 const S = { ...DEFAULTS };
@@ -92,6 +102,7 @@ async function loadSettings(app) {
   loadCore(app);
   try { loadLint(app); } catch (_) {}
   try { loadCanvas(app); } catch (_) {}
+  try { loadIndex(app); } catch (_) {}
   AI = loadAI(app);
   const all = [...Object.entries(AI.AI_KEYS).map(([k, [, d]]) => [k, d]), ...Object.entries(KEYS).map(([k, v]) => [k, DEFAULTS[v]])];
   let f = app.vault.getAbstractFileByPath(SETTINGS_FILE);
@@ -889,6 +900,7 @@ async function settleQuiz(app, ctx, file, aiBody) {
   await appendLearningLog(app, ctx.projectDir, `${today} · ${kind}测验完成：[[${quizLink}]] 得分 ${sc.text}${end.weak.length ? `，新薄弱点 ${end.weak.length} 个` : ''}${end.cards.length ? `，待审卡片 ${end.cards.length} 张` : ''}（脚本结算）`);
   await updateCalibration(app, ctx.projectDir).catch(() => {});
   await generateProjectCanvas(app, null, ctx, false).catch(() => {});
+  await reindexProject(app, null, ctx, true).catch(() => {});
   return { ...sc, newCards: end.cards.length };
 }
 
@@ -1632,6 +1644,36 @@ async function generateProjectCanvas(app, Notice, ctx, openAfter) {
   return f;
 }
 
+// 0-Token 学习索引引擎：重建 概念/*.md、题目/*.md、错题本.md 与章节/问答 concepts 属性
+async function reindexProject(app, Notice, ctx, quiet = false) {
+  if (!INDEX || !ctx || ctx.projectDir === null || ctx.projectDir === undefined) return null;
+  const rel = (p) => (ctx.projectDir ? `${ctx.projectDir}/${p}` : p);
+  const dictPath = rel('概念词表.md');
+  if (!(await app.vault.adapter.exists(dictPath))) {
+    if (!quiet && Notice) new Notice(`尚未建立「${dictPath}」，请先创建概念词表再重建索引`, 7000);
+    return null;
+  }
+  const dictText = await app.vault.adapter.read(dictPath).catch(() => '');
+  const progressText = await app.vault.adapter.read(rel('进度.md')).catch(() => '');
+  const prefix = ctx.projectDir ? `${ctx.projectDir}/` : '';
+  const mdFiles = app.vault.getMarkdownFiles().filter((f) => !prefix || f.path.startsWith(prefix));
+  const files = await Promise.all(mdFiles.map(async (f) => ({
+    path: f.path,
+    content: await app.vault.cachedRead(f).catch(() => ''),
+  })));
+  const projectName = ctx.name || (ctx.projectDir ? ctx.projectDir.split('/').pop() : '');
+  const res = INDEX.buildProjectIndex({ projectDir: ctx.projectDir, projectName, files, dictText, progressText });
+  for (const w of res.writes) await writeFile(app, w.path, w.content);
+  for (const d of res.deletes) {
+    const f = app.vault.getAbstractFileByPath(d);
+    if (f) await app.vault.delete(f).catch(() => {});
+  }
+  if (!quiet && Notice) {
+    new Notice(`🗂️ 索引重建完成：${res.stats.concepts} 个概念 · ${res.stats.questions} 道题（错/半对 ${res.stats.wrong}）· 更新 ${res.writes.length} 个文件`, 7000);
+  }
+  return res.stats;
+}
+
 // 学习面板：一页看当前项目、里程碑、下一步、到期复习、薄弱点、最近问答
 async function buildPanelMd(app, ctx) {
   const { projectDir, skill, name, today } = ctx;
@@ -2113,7 +2155,7 @@ ${ctx.existingWeakText || '（当前没有待巩固薄弱点）'}
 ### 已巩固
 - 上方【现有的待巩固薄弱点】中，本次测验已经真正答对掌握的条目：原样照抄该条开头的 20 个字以上（没有就写「- 无」）
 ### 卡片草稿
-- 只为上面「暴露的薄弱点」里**本次新增**的每一条各写 1 张：问题::答案（问题只问一个点、答案一句话说完，不能换行，不要加标签；暴露的薄弱点为「- 无」时这里也写「- 无」）
+- 只为上面「暴露的薄弱点」里**本次新增**的每一条各写 1 张：问题::核心答案 ||| 详细讲解（问题只问一个可迁移的底层知识点、命令选项语义或实操技巧，严禁写成「第 NN 课实操任务 X 易错点是什么 / 忘了删 TODO / 缺某输出行」这类作业流水账；换一台服务器依然成立的真知识才配制卡；不能换行，不要加标签；暴露的薄弱点为「- 无」时这里也写「- 无」）
 最后一行单独写：STATUS: 已完成`}`}`,
 
   sync: (ctx) => header('同步提问', ctx) + `步骤：
@@ -2671,7 +2713,7 @@ async function study(tp, presetAction) {
       if (skippedRevs.length) more.push([`⏭ 补做跳过的复习（${skippedRevs.length} 项待补，有空再做）`, 'recallSkipped']);
       more.push(
         [`🃏 刷卡片（${cc.due} 张到期 / 共 ${cc.total} 张）`, 'cards'], [`🃏 审卡片（${cc.drafts} 张待审）`, 'cardAudit'],
-        ['🧭 接上次的进度', 'resume'], ['🔄 同步划线提问（分析卡点、更新薄弱点）', 'sync'], ['🗺️ 更新知识地图（Canvas）', 'map'],
+        ['🧭 接上次的进度', 'resume'], ['🔄 同步划线提问（分析卡点、更新薄弱点）', 'sync'], ['🗺️ 更新知识地图（Canvas）', 'map'], ['🗂️ 重建学习索引（概念词典 / 题目 / 错题本）', 'reindex'],
         ['📋 学习面板（一页看进度）', 'panel'],
         [window.__studySession ? '⏹ 结束学习会话' : '⏱ 学习会话（beta：自动推进 3 步）', window.__studySession ? 'sessionEnd' : 'session'],
         ['🧰 学习准备（环境档案、环境探测、准备清单）', 'prep']);
@@ -2705,6 +2747,7 @@ async function study(tp, presetAction) {
       return;
     }
     if (action === 'map') { await generateProjectCanvas(app, Notice, ctx, true); return; }
+    if (action === 'reindex') { await reindexProject(app, Notice, ctx, false); return; }
     if (action === 'new') return newProject(tp, app, Notice);
     if (action === 'upgrade') return upgradeProject(app, Notice, projectDir, claudeMd, skill);
     if (action === 'cards') { markCardsSeen(projectDir, today, 'review'); return reviewCards(tp, app, Notice, projectDir, name, today); }
@@ -3233,6 +3276,9 @@ async function runAction(app, Notice, tp, action, ctx, file) {
   if (action === 'next' || action === 'blueprint') {
     await generateProjectCanvas(app, null, ctx, false).catch(() => {});
   }
+  if (action === 'next' || action === 'blueprint' || action === 'sync') {
+    await reindexProject(app, null, ctx, true).catch(() => {});
+  }
   new Notice(`✅ ${LABELS[action]}完成` + (body ? '：' + body.split('\n')[0].slice(0, 60) : ''), 8000);
   if (ctl.OPEN) await open(ctl.OPEN);
   else if (action === 'sync' || action === 'message') await open('助手消息.md');
@@ -3372,15 +3418,8 @@ async function saveResult(app, Notice, t, body, projectDir, name, today) {
           return c.replace(wk[1], () => rows.join('\n') + '\n');
         });
       }
-      await ensureCardFiles(app, projectDir, name || '');
-      const P = cardPaths(projectDir, name || '');
-      const df = app.vault.getAbstractFileByPath(P.draft);
-      const existingDraft = await app.vault.adapter.read(P.draft).catch(() => '');
-      const existingDeck = await app.vault.adapter.read(P.deck).catch(() => '');
-      const newCards = mistakes.filter((m) => !existingDraft.includes(m.key) && !existingDeck.includes(m.key)).map((m) => m.cardDraft);
-      if (newCards.length && df) {
-        await app.vault.process(df, (c) => c.replace(/\s*$/, '') + `\n\n### ${day} 来自实操验收 ${srcLink}\n${newCards.join('\n')}\n`);
-      }
+      // 注意：绝不把原始 check.sh 报错日志机械拼成「实操任务X易错点是什么::没删TODO」这类肤浅卡片写入待审库！
+      // 实操失败仅记入 进度.md 薄弱点供后续 AI 提炼底层可迁移知识点与实操技巧。
     }
   } catch (_) {}
   new Notice(`🧪 验收结果已写入 ${t.resultRel}` + (sum ? `（${sum}）` : '') + (captured ? `\n📌 已自动提取 ${captured} 条实操错题到「进度.md 薄弱点」与「卡片/待审.md」` : ''), 10000);

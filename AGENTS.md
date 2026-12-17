@@ -16,6 +16,11 @@ Obsidian 里用 AI 学习的那套「软件」。和笔记库**是两个仓库**
 | `vault/` | 装进 Obsidian 库根的文件：`Scripts/`（Templater 用户脚本）、`Templates/`、`学习工作流指令/`、使用说明 |
 | `vault/Scripts/lib_ai.js` | **AI 后端适配层**：读库根 `学习设置.md` 的 frontmatter，决定用哪个后端、怎么拼命令行 |
 | `vault/Scripts/lib_core.js` | **纯函数核心层**：模式判断、进度结算、到期复习、蓝图解析、`decideNext` 决策逻辑（无 Obsidian 依赖，由 `tests/core.test.js` 覆盖） |
+| `vault/Scripts/lib_lint.js` | **0-Token 质检门禁**：校验讲义、书章、双语对照与题库结构不变量（由 `tests/lint.test.js` 覆盖） |
+| `vault/Scripts/lib_canvas.js` | **0-Token 确定性 Canvas 引擎**：自动排版知识地图与费曼拓扑白板（由 `tests/canvas.test.js` 覆盖） |
+| `vault/Scripts/lib_index.js` | **0-Token 学习索引引擎**：按 `概念词表.md` 确定性生成 `概念/*.md`、`题目/*.md`、`错题本.md` 与章节/问答 `concepts`（由 `tests/index.test.js` 覆盖） |
+| `tools/` | **CLI 维护工具目录**（`backfill_props.js`、`reindex_vault.js` 等）；绝不放进 `vault/Scripts/` |
+| `docs/项目框架与演进指南.md` | **长期演进纲领**：五层架构、四条红线、新功能准入门禁、日常 SOP 与交付 Proof Bar |
 | `vault/Scripts/lib_study.js` | 学习助手主体：菜单动作、提示词模板（`ACTIONS`）、卡片/校准 UI、离线双轨参考确定性喂料、表格 `\|` 兜底 |
 | `vault/样式/study-mode.css` | Obsidian 模式氛围样式片段（读书暖纸衬线 vs 技能冷青终端），由 `install.ps1` 同步至 `.obsidian/snippets/` |
 | `vault/Scripts/fetch_refs.py` | 本地 0-Token 三引擎参考资料抓取与 4 项质量体检脚本（Git sparse / BS4+Pandoc / Trafilatura / PDF 软链接） |

@@ -8,6 +8,8 @@ properties:
     displayName: 项目
   unit:
     displayName: 课/章
+  concepts:
+    displayName: 涉及概念
   mode:
     displayName: 提问方式
   reviewed:
@@ -19,25 +21,35 @@ properties:
 
 views:
   - type: table
-    name: "待同步提问"
+    name: "⏳ 待同步提问"
     filters:
       and:
         - 'reviewed == false'
+    sort:
+      - property: created
+        direction: DESC
     order:
       - project
       - unit
       - file.name
+      - concepts
       - mode
       - created
 
   - type: table
-    name: "全部问答（按项目与章节）"
+    name: "📚 全部问答（按项目与章节）"
     groupBy:
       property: project
       direction: ASC
+    sort:
+      - property: unit
+        direction: ASC
+      - property: created
+        direction: DESC
     order:
       - unit
       - file.name
+      - concepts
       - mode
       - reviewed
       - created

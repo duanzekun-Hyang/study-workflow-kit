@@ -1,7 +1,9 @@
 filters:
   and:
     - 'file.inFolder("学习")'
-    - 'type == "测验"'
+    - or:
+        - 'type == "题目"'
+        - 'type == "测验"'
 
 properties:
   project:
@@ -9,7 +11,19 @@ properties:
   unit:
     displayName: 课/章
   kind:
-    displayName: 测验类型
+    displayName: 类型
+  judge:
+    displayName: 判定
+  result:
+    displayName: 结果
+  conf:
+    displayName: 把握
+  concepts:
+    displayName: 涉及概念
+  qtype:
+    displayName: 题型
+  date:
+    displayName: 日期
   status:
     displayName: 状态
   score:
@@ -23,28 +37,83 @@ properties:
 
 views:
   - type: table
-    name: "高把握错题雷达"
+    name: "❌ 全部错题与半对题（按章节）"
     filters:
       and:
-        - 'high_conf_wrong > 0'
+        - 'type == "题目"'
+        - 'is_wrong == true'
+    groupBy:
+      property: unit
+      direction: ASC
+    sort:
+      - property: date
+        direction: DESC
+      - property: qno
+        direction: ASC
+    order:
+      - file.name
+      - judge
+      - conf
+      - concepts
+      - kind
+      - date
+      - project
+
+  - type: table
+    name: "🔥 高把握错题雷达"
+    filters:
+      and:
+        - 'type == "题目"'
+        - 'is_high_conf_wrong == true'
+    sort:
+      - property: date
+        direction: DESC
     order:
       - project
       - unit
       - file.name
-      - high_conf_wrong
-      - score
-      - settled
+      - conf
+      - concepts
+      - date
 
   - type: table
-    name: "全部测验记录"
+    name: "📚 全部已批改题目"
+    filters:
+      and:
+        - 'type == "题目"'
+    sort:
+      - property: date
+        direction: DESC
+      - property: unit
+        direction: ASC
+      - property: qno
+        direction: ASC
+    order:
+      - project
+      - unit
+      - file.name
+      - judge
+      - conf
+      - concepts
+      - kind
+      - date
+
+  - type: table
+    name: "📝 整卷测验记录"
+    filters:
+      and:
+        - 'type == "测验"'
     groupBy:
       property: project
       direction: ASC
+    sort:
+      - property: settled
+        direction: DESC
     order:
-      - settled
       - unit
       - file.name
       - kind
       - score
       - high_conf_wrong
       - status
+      - settled

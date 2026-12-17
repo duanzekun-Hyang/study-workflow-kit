@@ -7,30 +7,102 @@ properties:
   project:
     displayName: 项目
   unit:
-    displayName: 来源课/章
-  up:
-    displayName: 上级/出处
-  related:
-    displayName: 关联概念
-  created:
-    displayName: 沉淀日期
+    displayName: 主讲课
+  mastery:
+    displayName: 掌握度
+  wrong_count:
+    displayName: 错/半对题
+  high_conf_wrong:
+    displayName: 高把握错
+  weak_open:
+    displayName: 待巩固薄弱点
+  chapter_count:
+    displayName: 涉及章节数
+  question_count:
+    displayName: 考过题数
+  card_count:
+    displayName: 卡片数
+  qa_count:
+    displayName: 提问数
+  last_wrong:
+    displayName: 最近做错
+  chapters:
+    displayName: 涉及章节
+  definition:
+    displayName: 一句话定义
 
 views:
   - type: table
-    name: "全部概念（按项目分组）"
-    groupBy:
-      property: project
-      direction: ASC
+    name: "🔥 高频错题概念（按错题数排序）"
+    sort:
+      - property: wrong_count
+        direction: DESC
+      - property: high_conf_wrong
+        direction: DESC
+      - property: unit
+        direction: ASC
     order:
       - file.name
       - unit
-      - up
-      - created
+      - mastery
+      - wrong_count
+      - high_conf_wrong
+      - weak_open
+      - chapter_count
+      - card_count
+      - qa_count
+      - definition
+      - project
 
-  - type: cards
-    name: "概念卡片墙"
+  - type: table
+    name: "🔴 待巩固概念"
+    filters:
+      and:
+        - 'mastery == "待巩固"'
+    sort:
+      - property: wrong_count
+        direction: DESC
+      - property: weak_open
+        direction: DESC
     order:
       - project
+      - unit
       - file.name
-      - up
-      - created
+      - wrong_count
+      - weak_open
+      - last_wrong
+      - chapters
+      - definition
+
+  - type: table
+    name: "📖 全部概念（按项目与主讲课）"
+    groupBy:
+      property: project
+      direction: ASC
+    sort:
+      - property: unit
+        direction: ASC
+    order:
+      - unit
+      - file.name
+      - mastery
+      - chapter_count
+      - question_count
+      - wrong_count
+      - card_count
+      - definition
+
+  - type: cards
+    name: "🗂️ 概念卡片墙"
+    sort:
+      - property: wrong_count
+        direction: DESC
+      - property: unit
+        direction: ASC
+    order:
+      - project
+      - unit
+      - file.name
+      - mastery
+      - wrong_count
+      - definition

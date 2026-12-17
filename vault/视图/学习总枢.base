@@ -18,6 +18,8 @@ properties:
     displayName: 下次复习
   weak_count:
     displayName: 薄弱点数
+  concepts:
+    displayName: 核心概念
 
 views:
   - type: table
@@ -25,12 +27,16 @@ views:
     groupBy:
       property: project
       direction: ASC
+    sort:
+      - property: unit
+        direction: ASC
     order:
       - unit
       - file.name
       - status
       - quiz_score
       - next_review
+      - concepts
       - mode
 
   - type: table
@@ -38,10 +44,14 @@ views:
     filters:
       and:
         - 'status == "读前"'
+    sort:
+      - property: unit
+        direction: ASC
     order:
       - project
       - unit
       - file.name
+      - concepts
       - file.mtime
 
   - type: cards
@@ -51,6 +61,9 @@ views:
         - 'status == "已测验"'
         - 'status == "复习中"'
         - 'status == "已掌握"'
+    sort:
+      - property: unit
+        direction: ASC
     order:
       - project
       - unit
