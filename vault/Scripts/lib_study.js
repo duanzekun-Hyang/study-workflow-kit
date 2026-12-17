@@ -2754,6 +2754,7 @@ async function study(tp, presetAction) {
       if (picked) await sp.applySceneLayout(picked);
       return;
     }
+    if (action === 'model') return switchAIModel(tp, app, Notice);
     if (action === 'map') { await generateProjectCanvas(app, Notice, ctx, true); return; }
     if (action === 'reindex') { await reindexProject(app, Notice, ctx, false); return; }
     if (action === 'new') return newProject(tp, app, Notice);
@@ -2949,6 +2950,7 @@ async function study(tp, presetAction) {
     items.push(['☀️ 今日学习（排好今天的计划）', 'today']);
     items.push(['💬 给 AI 留言（让它修改笔记、调整计划…）', 'message']);
     items.push(['🖥️ 切换场景布局（读书沉浸 / 技能实战 / 极简复习）', 'scene']);
+    items.push([`🤖 切换 AI 模型（当前：${AI.label(S)} · ${AI.currentModelLabel(S)}）`, 'model']);
     const nFix = await fixCount(app);
     items.push([`⋯ 更多${nFix ? `（待修清单 ${nFix} 条，有空再看）` : ''}`, 'more']);
   } else {
@@ -2959,6 +2961,82 @@ async function study(tp, presetAction) {
   try { await perform(action, null); }
   catch (e) { await logIssue(app, baseCtx, `菜单「${action}」`, e, '先继续学'); new Notice('⚠️ 出了点工具问题，已记进「待修清单」，可以先继续学', 8000); }
   return selection;
+}
+
+// ---------- 一键切换当前 AI 模型 / 后端（应对额度紧张时快速降档） ----------
+async function switchAIModel(tp, app, Notice) {
+  const sf = app.vault.getAbstractFileByPath(SETTINGS_FILE);
+  if (!sf) { new Notice(`找不到 ${SETTINGS_FILE}`); return; }
+  const cur = AI.currentModelLabel(S);
+  const presets = (AI.MODEL_PRESETS && AI.MODEL_PRESETS[S.backend]) || [];
+  const opts = presets.map((p) => {
+    const active = p.model === (S.backend === 'agy' ? S.agyModel : S.backend === 'deepseek' ? S.apiModel : S.backend === 'codex' ? S.codexModel : S.gradeModel);
+    return [`${active ? '✓ ' : '  '}${p.label}`, { kind: 'preset', ...p }];
+  });
+  if (S.backend === 'agy') {
+    opts.push(['📋 实时拉取 agy models 全部可用模型', { kind: 'fetchAgy' }]);
+  }
+  opts.push(['✏️ 手动输入模型 ID（自定义）', { kind: 'custom' }]);
+  opts.push([`🔀 切换 AI 后端（当前：${AI.label(S)} → 可切 deepseek / claude / codex / dsh / agy）`, { kind: 'backend' }]);
+
+  const choice = await tp.system.suggester(
+    opts.map((x) => x[0]),
+    opts.map((x) => x[1]),
+    false,
+    `当前：${AI.label(S)} · ${cur}（选更低档模型可省额度，立即生效）`,
+  );
+  if (!choice) return;
+
+  if (choice.kind === 'backend') {
+    const entries = Object.entries(AI.BACKENDS);
+    const bk = await tp.system.suggester(
+      entries.map(([k, v]) => `${k === S.backend ? '✓ ' : '  '}${v.label}（${k}）`),
+      entries.map(([k]) => k),
+      false,
+      '选择 AI 后端（立即生效，不用重启 Obsidian）',
+    );
+    if (!bk) return;
+    await app.fileManager.processFrontMatter(sf, (o) => { o.AI后端 = bk; });
+    S.backend = bk;
+    S.ai = AI.label(S);
+    new Notice(`✅ 已切换 AI 后端为：${AI.label(S)}（${bk}），立即生效`, 6000);
+    return;
+  }
+
+  let newModel = choice.model;
+  let newFast = choice.fast;
+
+  if (choice.kind === 'fetchAgy') {
+    new Notice('⏳ 正在实时查询 agy models…', 3000);
+    const live = AI.listAgyModels(S);
+    if (!live.length) { new Notice('⚠️ 未获取到 agy models 列表，请直接从预设或手动输入选择', 6000); return; }
+    const picked = await tp.system.suggester(
+      live.map((m) => `${m.model === S.agyModel ? '✓ ' : '  '}${m.title}（${m.model}）`),
+      live.map((m) => m.model),
+      false,
+      '选择 Antigravity 模型（实时列表）',
+    );
+    if (!picked) return;
+    newModel = picked;
+    newFast = picked.replace(/-(x?high|medium)$/i, '-low');
+  } else if (choice.kind === 'custom') {
+    const typed = await tp.system.prompt(`输入 ${AI.label(S)} 模型 ID（留空取消）`, cur === '默认' ? '' : cur);
+    if (typed === null || typed === undefined || !String(typed).trim()) return;
+    newModel = String(typed).trim();
+    newFast = S.backend === 'agy' ? newModel.replace(/-(x?high|medium)$/i, '-low') : newModel;
+  }
+
+  await app.fileManager.processFrontMatter(sf, (o) => {
+    if (S.backend === 'agy') { o.agy模型 = newModel; if (newFast) o.agy快速模型 = newFast; }
+    else if (S.backend === 'deepseek') { o.deepseek模型 = newModel; if (newFast) o.deepseek快速模型 = newFast; }
+    else if (S.backend === 'codex') { o.codex模型 = newModel; o.codex快速模型 = newFast || ''; }
+    else if (S.backend === 'claude') { o.批改模型 = newModel; if (newFast) o.划线提问模型 = newFast; }
+  });
+  if (S.backend === 'agy') { S.agyModel = newModel; if (newFast) S.agy快速模型 = newFast; }
+  else if (S.backend === 'deepseek') { S.apiModel = newModel; if (newFast) S.apiFastModel = newFast; }
+  else if (S.backend === 'codex') { S.codexModel = newModel; S.codexFastModel = newFast || ''; }
+  else if (S.backend === 'claude') { S.gradeModel = newModel; if (newFast) S.askModel = newFast; }
+  new Notice(`🤖 已切换模型：${AI.label(S)} → ${newModel || '默认'}${newFast && newFast !== newModel ? `（快速：${newFast}）` : ''}，立即生效`, 7000);
 }
 
 // ---------- 提交回答：下一题立刻出现，批改在后台补上 ----------

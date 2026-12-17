@@ -35,8 +35,8 @@ const AI_KEYS = {
   deepseek快速模型: ['apiFastModel', 'deepseek-flash'],
   dsh路径: ['dshPath', 'dsh'],
   agy路径: ['agyPath', 'agy'],
-  agy模型: ['agyModel', 'gemini-4-neon-medium'],
-  agy快速模型: ['agyFastModel', 'gemini-4-neon-low'],
+  agy模型: ['agyModel', 'gemini-4-hydrogen-medium'],
+  agy快速模型: ['agyFastModel', 'gemini-4-hydrogen-low'],
   寻源后端: ['scoutBackend', ''],
   寻源模型: ['scoutModel', ''],
 };
@@ -50,7 +50,7 @@ const AI_HELP = [
   '- **deepseek模型 / deepseek快速模型**：想更强可把 deepseek模型 改成 deepseek-v4-pro（更贵）',
   '- **dsh路径**：DeepSeek Harness 命令行（`dsh.cmd`）的位置；留 `dsh` 表示在 PATH 里找（`where.exe dsh` 可查）。dsh 后端用一次性的 `dsh headless`，需要 DEEPSEEK_API_KEY 环境变量（和 deepseek 后端共用同一个变量）',
   '- **agy路径**：Antigravity CLI（`agy.exe`）的位置；留 `agy` 表示在 PATH 里找（`where.exe agy` 可查），找不到会自动试常见安装位置',
-  '- **agy模型 / agy快速模型**：默认 `gemini-4-neon-medium` / `gemini-4-neon-low`（运行 `agy models` 查看可用模型）；快速模型用于划线提问等轻任务',
+  '- **agy模型 / agy快速模型**：默认 `gemini-4-hydrogen-medium` / `gemini-4-hydrogen-low`（运行 `agy models` 查看可用模型，也可按 `Ctrl+Shift+S` →「🤖 切换 AI 模型」随时一键降档省额度）；快速模型用于划线提问等轻任务',
   '- **寻源后端 / 寻源模型**：用于「📚 模块探路寻源」。留空＝当前后端支持原生实时搜索（agy / claude / codex）就直接用，若当前是 deepseek / dsh 则自动借用本机已安装的 agy 或 claude，无需来回改 AI后端',
 ].join('\n');
 
@@ -658,7 +658,64 @@ function terminalLauncher(s) {
   return file;
 }
 
+const MODEL_PRESETS = {
+  agy: [
+    { label: '🟢 省额度 · Gemini 4 Hydrogen (Low)', model: 'gemini-4-hydrogen-low', fast: 'gemini-4-hydrogen-low' },
+    { label: '🔵 均衡推荐 · Gemini 4 Hydrogen (Medium)', model: 'gemini-4-hydrogen-medium', fast: 'gemini-4-hydrogen-low' },
+    { label: '🟢 省额度 · Gemini 4 Carbon (Low)', model: 'gemini-4-carbon-low', fast: 'gemini-4-carbon-low' },
+    { label: '🔵 均衡 · Gemini 4 Carbon (Medium)', model: 'gemini-4-carbon-medium', fast: 'gemini-4-carbon-low' },
+    { label: '🟢 省额度 · Gemini 4 Neon (Low)', model: 'gemini-4-neon-low', fast: 'gemini-4-neon-low' },
+    { label: '🔵 均衡 · Gemini 4 Neon (Medium)', model: 'gemini-4-neon-medium', fast: 'gemini-4-neon-low' },
+    { label: '🔴 深度高耗 · Gemini 4 Hydrogen (High)', model: 'gemini-4-hydrogen-high', fast: 'gemini-4-hydrogen-low' },
+    { label: '🔴 深度高耗 · Gemini 4 Neon (High)', model: 'gemini-4-neon-high', fast: 'gemini-4-neon-low' },
+    { label: '🟣 省额度 · Claude Sonnet 5.5 (Low)', model: 'claude-sonnet-5-5-low', fast: 'claude-sonnet-5-5-low' },
+    { label: '🟣 均衡 · Claude Sonnet 5.5 (Medium)', model: 'claude-sonnet-5-5-medium', fast: 'claude-sonnet-5-5-low' },
+    { label: '🟣 深度高耗 · Claude Opus 5.5 (Medium)', model: 'claude-opus-5-5-medium', fast: 'claude-sonnet-5-5-low' },
+  ],
+  deepseek: [
+    { label: '🟢 极省额度 · deepseek-flash（默认）', model: 'deepseek-flash', fast: 'deepseek-flash' },
+    { label: '🔵 均衡 · deepseek-chat', model: 'deepseek-chat', fast: 'deepseek-flash' },
+    { label: '🔴 深度推理 · deepseek-reasoner', model: 'deepseek-reasoner', fast: 'deepseek-flash' },
+  ],
+  claude: [
+    { label: '🟢 省额度 · haiku（批改/提问均走快速模型）', model: 'haiku', fast: 'haiku' },
+    { label: '🔵 均衡 · 默认模型（批改跟随默认，提问走 haiku）', model: '', fast: 'haiku' },
+  ],
+  codex: [
+    { label: '🔵 默认模型（留空使用 Codex CLI 默认配置）', model: '', fast: '' },
+    { label: '🟢 省额度 · gpt-5-mini', model: 'gpt-5-mini', fast: 'gpt-5-mini' },
+  ],
+  dsh: [
+    { label: '🔵 默认模型（由 DeepSeek Harness 配置决定）', model: '', fast: '' },
+  ],
+};
+
+function currentModelLabel(s) {
+  if (!s) return '';
+  if (s.backend === 'agy') return s.agyModel || '默认';
+  if (s.backend === 'deepseek') return s.apiModel || 'deepseek-flash';
+  if (s.backend === 'codex') return s.codexModel || 'Codex默认';
+  if (s.backend === 'claude') return s.gradeModel || 'Claude默认';
+  return label(s);
+}
+
+/** 实时调用 `agy models` 获取可用模型列表（失败返回空数组，调用方回退到 MODEL_PRESETS） */
+function listAgyModels(s) {
+  const exe = findAgy(s) || (s && s.agyPath) || 'agy';
+  try {
+    const out = require('child_process').execFileSync(exe, ['models'], {
+      encoding: 'utf8', timeout: 6000, windowsHide: true,
+    });
+    const list = [];
+    for (const line of String(out || '').split(/\r?\n/)) {
+      const m = line.trim().match(/^([a-z0-9][a-z0-9._-]+)\s+(.+)$/i);
+      if (m && !/^fetching$/i.test(m[1])) list.push({ model: m[1].trim(), title: m[2].trim() });
+    }
+    return list;
+  } catch (_) { return []; }
+}
+
 // Templater 要求 Scripts 文件夹里每个文件都导出函数，所以导出一个函数并把工具挂在上面
 function lib_ai() { return 'lib_ai 是学习工作流的内部模块，不用直接调用'; }
-Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, hasNativeSearch, resolveScoutSettings, cleanOutput, quotaError, fixTablePipes, parseAgyEventLine, createProgressBox });
+Object.assign(lib_ai, { AI_KEYS, AI_HELP, BACKENDS, MODEL_PRESETS, currentModelLabel, listAgyModels, readAISettings, buildCall, run, terminalLauncher, label, terminalName, resolveProgram, hasNativeSearch, resolveScoutSettings, cleanOutput, quotaError, fixTablePipes, parseAgyEventLine, createProgressBox });
 module.exports = lib_ai;
