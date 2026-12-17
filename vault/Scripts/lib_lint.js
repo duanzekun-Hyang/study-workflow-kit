@@ -1,11 +1,28 @@
 /**
  * 0-Token 编译级质检门禁模块（Scripts/lib_lint.js）—— 纯函数，不依赖 Obsidian API。
+ * 核心理念：「自由叙事 + 0-Token 首次引入合约」 & 「最优方案优先，门禁倒逼补讲」。
  * 注意：Templater 会把 Scripts/ 下每个 .js 当成用户函数加载，module.exports 必须是函数。
  */
 
 const SEO_BLOCKLIST = [
   'csdn.net', 'cnblogs.com', 'juejin.cn', 'zhihu.com', 'medium.com',
   'dev.to', 'oneuptime.com', 'geeksforgeeks.org', 'w3schools.com', 'tecmint.com',
+];
+
+const BASE_SHELL_CMDS = new Set([
+  'cd', 'pwd', 'echo', 'cat', 'head', 'tail', 'mkdir', 'rm', 'cp', 'mv', 'touch',
+  'man', 'which', 'type', 'true', 'false', 'test', 'sleep', 'exit', 'export',
+  'set', 'unset', 'if', 'then', 'fi', 'for', 'do', 'done', 'while', 'case',
+  'esac', 'bash', 'sh', 'sudo', 'env', 'wait', 'source', 'printf', 'read',
+]);
+
+const SHALLOW_CARD_PATTERNS = [
+  /实操任务\s*\d/,
+  /验收要求/,
+  /上次报错/,
+  /未完成的\s*TODO|删除\s*TODO|残留\s*TODO/,
+  /~\/practice\//,
+  /\bcheck\.sh\b/,
 ];
 
 function stripCodeBlocks(md) {
@@ -56,6 +73,187 @@ function findSeoUrls(md) {
   return hits;
 }
 
+// ---------- 0-Token 命令与参数提取引擎 ----------
+function parseCommandSnippet(snippet) {
+  const results = [];
+  const segs = String(snippet || '')
+    .replace(/\\\n/g, ' ')
+    .split(/\s*(?:\|\||&&|\||;)\s*/);
+  for (let seg of segs) {
+    seg = seg.trim().replace(/^\$\s+/, '');
+    if (!seg || seg.startsWith('#')) continue;
+    const tokens = seg.split(/\s+/).filter(Boolean);
+    let i = 0;
+    let hadSudo = false;
+    while (i < tokens.length) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) { i++; continue; }
+      if (tokens[i] === 'sudo') { hadSudo = true; i++; continue; }
+      break;
+    }
+    if (i >= tokens.length) continue;
+    const cmd = tokens[i];
+    if (!/^[a-z][a-z0-9._-]{1,18}$/.test(cmd)) continue;
+    const rest = tokens.slice(i + 1);
+    // 必须带有真实参数/选项或在 sudo 之后，避免把普通英文单词（如 `available`、`zombie`）误判为命令
+    const looksLikeCmd = hadSudo || (rest.length > 0 && (
+      /^--?[A-Za-z0-9]/.test(rest[0]) ||
+      /^[0-9/.~]/.test(rest[0]) ||
+      (cmd === 'ps' && /^[a-z]{2,4}$/.test(rest[0]))
+    ));
+    if (!looksLikeCmd) continue;
+    const flags = [];
+    for (const tok of rest) {
+      if (/^--[a-z][a-z0-9-]*/i.test(tok)) {
+        flags.push(tok.split('=')[0]);
+      } else if (/^-[a-zA-Z]+$/.test(tok)) {
+        if (tok.length <= 2) flags.push(tok);
+        else {
+          flags.push(tok); // 同时保留组合形态（如 -eo, -xz, -bn）与单字母拆解能力
+        }
+      } else if (/^-[a-zA-Z]+[0-9]+$/.test(tok)) {
+        flags.push(tok.replace(/[0-9]+$/, ''));
+      } else if (cmd === 'ps' && /^[a-z]{2,4}$/.test(tok)) {
+        flags.push(tok);
+      }
+    }
+    results.push({ cmd, flags: [...new Set(flags)], raw: seg });
+  }
+  return results;
+}
+
+function extractCommands(text) {
+  const s = String(text || '').replace(/\r/g, '');
+  const found = [];
+  // 1. 统一匹配全部围栏代码块（避免 ```text 的结束符被无语言正则误当成开头吞掉正文）
+  const noBlocks = s.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, body) => {
+    if (/^(bash|sh|shell|)$/i.test(lang || '')) {
+      for (const line of body.split('\n')) {
+        if (/^\s*#/.test(line)) continue;
+        found.push(...parseCommandSnippet(line));
+      }
+    }
+    return ' ';
+  });
+  // 2. 行内反引号（必须允许长度为 1，否则 `b`/`D` 会导致整行反引号奇偶错位）
+  for (const m of noBlocks.matchAll(/`([^`\n]{1,120})`/g)) {
+    found.push(...parseCommandSnippet(m[1]));
+  }
+  return found;
+}
+
+// 从历史已学章节正文构建「已学命令台账」（0 Token）
+function collectKnownCommands(prevMarkdowns) {
+  const known = new Set(BASE_SHELL_CMDS);
+  const list = Array.isArray(prevMarkdowns) ? prevMarkdowns : [];
+  for (const md of list) {
+    const lec = getSection(md, '讲义') || String(md || '');
+    for (const item of extractCommands(lec)) known.add(item.cmd);
+  }
+  return known;
+}
+
+function hasWord(text, word) {
+  const esc = String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9_-])${esc}(?![A-Za-z0-9_-])`, 'i').test(String(text || ''));
+}
+
+// 合约 1：「先教后考」—— 停一下自测里出现的新命令必须先在上方正文或历史章节教过
+function checkTeachBeforeTest(lecture, knownCommands) {
+  const known = knownCommands instanceof Set ? knownCommands : new Set(BASE_SHELL_CMDS);
+  const lines = String(lecture || '').replace(/\r/g, '').split('\n');
+  const errors = [];
+  let boxNo = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^>\s*\[!question\]-/i.test(lines[i])) continue;
+    boxNo++;
+    const start = i;
+    while (i + 1 < lines.length && /^>/.test(lines[i + 1])) i++;
+    const boxText = lines.slice(start, i + 1).join('\n');
+    const aboveText = lines.slice(0, start).join('\n');
+    const missing = [];
+    for (const item of extractCommands(boxText)) {
+      if (BASE_SHELL_CMDS.has(item.cmd) || known.has(item.cmd)) continue;
+      if (!hasWord(aboveText, item.cmd) && !missing.includes(item.cmd)) {
+        missing.push(item.cmd);
+      }
+    }
+    if (missing.length) {
+      errors.push(`「停一下自测 #${boxNo}」出现了前文未教学的新命令：${missing.join('、')}（最优方案优先：不要降级答案，请先在该自测框上方正文中补讲这些新命令与参数）`);
+    }
+  }
+  return errors;
+}
+
+// 合约 2：「首次亮相必拆解」—— 本课正文首次引入的新命令若带参数，不可 0 拆解直接甩出
+function checkUnexplainedFlags(lecture, knownCommands) {
+  const known = knownCommands instanceof Set ? knownCommands : new Set(BASE_SHELL_CMDS);
+  // 去掉折叠自测框，只检查讲义教学正文
+  const teachingLines = [];
+  const lines = String(lecture || '').replace(/\r/g, '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (/^>\s*\[!question\]-/i.test(lines[i])) {
+      while (i + 1 < lines.length && /^>/.test(lines[i + 1])) i++;
+      continue;
+    }
+    teachingLines.push(lines[i]);
+  }
+  const teaching = teachingLines.join('\n');
+  // 收集本课新命令及其出现的标志
+  const cmdFlags = new Map();
+  for (const item of extractCommands(teaching)) {
+    if (BASE_SHELL_CMDS.has(item.cmd) || known.has(item.cmd)) continue;
+    if (!item.flags.length) continue;
+    if (!cmdFlags.has(item.cmd)) cmdFlags.set(item.cmd, new Set());
+    for (const f of item.flags) cmdFlags.get(item.cmd).add(f);
+  }
+  if (!cmdFlags.size) return [];
+
+  // 构建“纯解释文本”：把完整命令调用（cmd + 后续参数）抹掉，只保留散文和单独引用的选项（如 `-b`、`--sort`、`aux`）
+  const explainText = teaching
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`\n]+)`/g, (full, inner) => {
+      const parsed = parseCommandSnippet(inner);
+      return parsed.length ? ' ' : full;
+    });
+
+  const errors = [];
+  for (const [cmd, flagSet] of cmdFlags.entries()) {
+    const flags = [...flagSet];
+    const explained = flags.some((f) => {
+      if (hasWord(explainText, f)) return true;
+      // 支持组合短参数按单字母拆解（如 `-bn` → `-b` 与 `-n`）
+      if (/^-[a-zA-Z]{2,}$/.test(f)) {
+        const letters = f.slice(1).split('');
+        return letters.some((ch) => hasWord(explainText, `-${ch}`));
+      }
+      // 支持 BSD 参数按单字母拆解（如 `aux` → `a`/`u`/`x`）
+      if (/^[a-z]{2,4}$/.test(f)) {
+        return f.split('').every((ch) => new RegExp(`\`${ch}\`|\\b${ch}\\b`).test(explainText));
+      }
+      return false;
+    });
+    if (!explained) {
+      errors.push(`本课首次引入的新命令 \`${cmd}\` 带了参数（${flags.join('、')}）但正文未做拆解（请保留原有叙事，仅在首次出现处用括号微创拆解参数含义）`);
+    }
+  }
+  return errors;
+}
+
+// 合约 3：「知识本质」反肤浅卡片门禁
+function lintCardDrafts(cards) {
+  const list = Array.isArray(cards) ? cards : [];
+  const kept = [];
+  const rejected = [];
+  for (const line of list) {
+    const t = String(line || '').trim();
+    if (!t) continue;
+    const hit = SHALLOW_CARD_PATTERNS.find((re) => re.test(t));
+    if (hit) rejected.push({ card: t, reason: `命中作业壳子/原始报错词（${hit}）` });
+    else kept.push(t);
+  }
+  return { ok: rejected.length === 0, kept, rejected };
+}
+
 function lintSkillLesson(md, opts = {}) {
   const text = String(md || '').replace(/\r/g, '');
   const errors = [];
@@ -75,6 +273,9 @@ function lintSkillLesson(md, opts = {}) {
     if (codeBlocks.some((b) => b.split('\n').length > 14)) {
       warnings.push('「## 讲义」开头出现超过 12 行的长代码块，请核对是否提前抄了实操步骤');
     }
+    // 合约 1 & 2：先教后考 + 首次亮相新参数必拆解
+    errors.push(...checkTeachBeforeTest(lecture, opts.knownCommands));
+    errors.push(...checkUnexplainedFlags(lecture, opts.knownCommands));
   }
 
   if (/\/mnt\/[a-z]\//i.test(text)) {
@@ -167,10 +368,14 @@ function lintBilingual(enMd, biMd) {
   return { ok: errors.length === 0, errors, warnings };
 }
 
-function lintQuizBank(rawQuestions) {
+function lintQuizBank(rawQuestions, opts = {}) {
   const list = Array.isArray(rawQuestions) ? rawQuestions : [];
   const errors = [];
   const warnings = [];
+  const known = opts.knownCommands instanceof Set ? new Set(opts.knownCommands) : null;
+  if (known && opts.lessonMd) {
+    for (const item of extractCommands(getSection(opts.lessonMd, '讲义') || opts.lessonMd)) known.add(item.cmd);
+  }
 
   if (!list.length) errors.push('测验题库为空，未解析出任何题目');
   list.forEach((q, idx) => {
@@ -180,6 +385,17 @@ function lintQuizBank(rawQuestions) {
     if (/[★✶]\s*Insight/i.test(t)) errors.push(`第 ${no} 题混入了 Insight 装饰块`);
     const subs = (t.match(/^>\s*\d+[.、)）]\s+/gm) || []).length;
     if (subs > 2) warnings.push(`第 ${no} 题包含 ${subs} 个编号小问（建议每题最多 1～2 小问）`);
+    if (known) {
+      const untaught = [];
+      for (const item of extractCommands(t)) {
+        if (!BASE_SHELL_CMDS.has(item.cmd) && !known.has(item.cmd) && !untaught.includes(item.cmd)) {
+          untaught.push(item.cmd);
+        }
+      }
+      if (untaught.length) {
+        warnings.push(`第 ${no} 题出现了未在已学讲义中教过的命令：${untaught.join('、')}`);
+      }
+    }
   });
 
   return { ok: errors.length === 0, errors, warnings };
@@ -195,9 +411,17 @@ function formatLintReport(res) {
 function lib_lint() { return lib_lint; }
 Object.assign(lib_lint, {
   SEO_BLOCKLIST,
+  BASE_SHELL_CMDS,
+  SHALLOW_CARD_PATTERNS,
   extractWikiLinks,
   findBrokenLinks,
   findSeoUrls,
+  parseCommandSnippet,
+  extractCommands,
+  collectKnownCommands,
+  checkTeachBeforeTest,
+  checkUnexplainedFlags,
+  lintCardDrafts,
   lintSkillLesson,
   lintBookChapter,
   lintBilingual,

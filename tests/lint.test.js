@@ -138,3 +138,51 @@ test('real vault regression: Chapter 00 bilingual passes lintBilingual', () => {
   const r = lint.lintBilingual(fs.readFileSync(enPath, 'utf8'), fs.readFileSync(biPath, 'utf8'));
   assert.equal(r.ok, true, JSON.stringify(r));
 });
+
+test('0-Token teach-before-test & unexplained-flags guardrails catch untaught commands and missing flag explanations', () => {
+  const prev = ['## 讲义\n用 `grep -n` 和 `awk -F` 过滤日志。\n'];
+  const known = lint.collectKnownCommands(prev);
+  assert.equal(known.has('grep'), true);
+  assert.equal(known.has('iotop'), false);
+
+  const badLesson = [
+    '## 读前问题\n1. Q',
+    '## 讲义',
+    '用 `top -bn1`（`-b` 批处理，`-n1` 采 1 次）和 `ps aux --sort=-%mem | head -n 6` 看进程。',
+    '```text\nload average: 2.35\n```',
+    '> [!question]- ⏸ 停一下自测：怎么找狂写盘的进程？\n> 先用 `vmstat 1 3` 看 `b` 列，再用 `iostat -xz 1 2` 和 `sudo iotop -bot -n 3` 揪出 PID。',
+    '## 实操任务\n1. 任务',
+    '## 排障与扩展附录\n> [!note]- 速查',
+  ].join('\n\n');
+
+  const r = lint.lintSkillLesson(badLesson, { knownCommands: known });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.includes('停一下自测 #1') && e.includes('vmstat') && e.includes('iostat') && e.includes('iotop')));
+  assert.ok(r.errors.some((e) => e.includes('`ps`') && e.includes('未做拆解')));
+  // 已拆解的 top 与历史已学命令不应误报
+  assert.ok(!r.errors.some((e) => e.includes('`top`')));
+});
+
+test('0-Token lintCardDrafts rejects shallow check.sh/TODO task-shell cards and keeps transferable cards', () => {
+  const cards = [
+    '第 07 课实操任务3（disk-audit.sh）易错点是什么？ :: 脚本里仍有未完成的 TODO 标记',
+    'check.sh 验收要求是什么？ :: 检查 ~/practice/07/disk-audit.out',
+    '为什么 Shell 巡检脚本用 `df -P /` 而非 `df -h /`？ :: `-P` 强制 POSIX 单行输出，防止长设备名折行导致 awk 取错列',
+  ];
+  const res = lint.lintCardDrafts(cards);
+  assert.equal(res.ok, false);
+  assert.equal(res.rejected.length, 2);
+  assert.equal(res.kept.length, 1);
+  assert.match(res.kept[0], /df -P/);
+});
+
+test('real vault regression: patched Lesson 08 passes teach-before-test and flag-explanation gates', () => {
+  const dir = 'E:/Obsidian_files/study-with-ai/学习/linux运维/章节';
+  const l08Path = path.join(dir, '08-进程资源与信号.md');
+  if (!fs.existsSync(l08Path)) return;
+  const prev = fs.readdirSync(dir).filter((f) => /^0[1-7]-.*\.md$/.test(f))
+    .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+  const known = lint.collectKnownCommands(prev);
+  const r = lint.lintSkillLesson(fs.readFileSync(l08Path, 'utf8'), { knownCommands: known });
+  assert.equal(r.ok, true, JSON.stringify(r));
+});

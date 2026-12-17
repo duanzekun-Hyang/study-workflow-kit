@@ -824,6 +824,11 @@ async function settleQuiz(app, ctx, file, aiBody) {
     end.weak = end.weak.slice(0, cap);
     end.cards = end.cards.slice(0, cap);
   }
+  // 0-Token 反肤浅卡片门禁：拦截作业壳子/原始报错词，只留可迁移知识点卡片
+  if (LINT && typeof LINT.lintCardDrafts === 'function' && end.cards.length) {
+    const cr = LINT.lintCardDrafts(end.cards);
+    end.cards = cr.kept;
+  }
   const kind = fm.kind === '复习' ? '复习' : '读后';
   const quizLink = file.path.replace(/\.md$/, '');
   const chapter = String(fm.chapter || '').replace(/^"?\[\[|\]\]"?$/g, '').split('|')[0];
@@ -2004,8 +2009,11 @@ ${ctx.moduleSection || '（请直接阅读 路线图.md 找到目标模块）'}
 ${ctx.lintErrors}
 
 严格要求：
-1. **只做最小局部修补**，解决上面列出的违规项，严禁重写全文、严禁删除或改动我手写的任何内容（如「我的猜测」「我的总结」「我的实操记录」）。
-2. 直接修改文件 ${ctx.targetPath}。
+1. **只做最小局部修补**，解决上面列出的违规项，严禁重写全文、严禁破坏原有的生动类比与教学叙事、严禁删除或改动我手写的任何内容（如「我的猜测」「我的总结」「我的实操记录」）。
+2. **最优方案优先，绝不降级解法**：
+   - 若报错为「停一下自测出现了前文未教学的新命令」，**不要把自测答案降级为凑合方案**，而是在该自测框上方正文补一小段精炼讲解（讲清命令解决什么问题 + 拆解参数含义），再保留最优自测答案；
+   - 若报错为「本课首次引入的新命令带了参数但未拆解」，只需在首次出现处用括号微创拆解参数含义即可。
+3. 直接修改文件 ${ctx.targetPath}。
 输出：1～2 行说明修补了哪些项。`,
 
   blueprint: (ctx) => header('生成阅读蓝图', ctx) + `下面由脚本本地统计出的各章字数与小节（##）数（0 Token 统计，以实际文件为准）：
@@ -3247,7 +3255,18 @@ async function runAction(app, Notice, tp, action, ctx, file) {
         const enMd = await app.vault.adapter.read(enRel).catch(() => '');
         return enMd ? LINT.lintBilingual(enMd, md) : null;
       }
-      if (ctx.skill) return LINT.lintSkillLesson(md, { vaultPaths });
+      if (ctx.skill) {
+        const curUnit = Number((targetRel.split('/').pop().match(/^(\d+)/) || [])[1]) || 999;
+        const chPrefix = rel('章节/');
+        const prevFiles = app.vault.getMarkdownFiles().filter((f) => {
+          if (!f.path.startsWith(chPrefix) || f.path === targetRel) return false;
+          const u = Number((f.basename.match(/^(\d+)/) || [])[1]);
+          return Number.isFinite(u) && u < curUnit;
+        });
+        const prevMds = await Promise.all(prevFiles.map((f) => app.vault.cachedRead(f).catch(() => '')));
+        const knownCommands = typeof LINT.collectKnownCommands === 'function' ? LINT.collectKnownCommands(prevMds) : undefined;
+        return LINT.lintSkillLesson(md, { vaultPaths, knownCommands });
+      }
       return LINT.lintBookChapter(md, { vaultPaths, isSkim: ctx.nextPlan === '略读' });
     };
     let lr = await lintOnce();
