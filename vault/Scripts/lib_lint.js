@@ -184,6 +184,23 @@ function checkTeachBeforeTest(lecture, knownCommands) {
   return errors;
 }
 
+// 合约 1B：「实操不空降新命令」—— 实操任务中出现的任何命令必须已在上方讲义或历史章节教过
+function checkPracticeCommands(practice, lecture, knownCommands) {
+  if (!practice) return [];
+  const known = knownCommands instanceof Set ? new Set(knownCommands) : new Set(BASE_SHELL_CMDS);
+  // 去掉折叠标准答案块，只检查面向学习者的任务说明
+  const taskOnly = String(practice).replace(/^>\s*\[!example\]-[\s\S]*?(?=\n(?![>])|\n###\s|$)/gm, '');
+  const missing = [];
+  for (const item of extractCommands(taskOnly)) {
+    if (BASE_SHELL_CMDS.has(item.cmd) || known.has(item.cmd)) continue;
+    if (!hasWord(lecture, item.cmd) && !missing.includes(item.cmd)) {
+      missing.push(item.cmd);
+    }
+  }
+  if (!missing.length) return [];
+  return [`「## 实操任务」空降了讲义与前序课程从未教过的新命令：${missing.join('、')}（初学者无法凭空猜出用法，请先在「## 讲义」中讲清用途、参数与必需参数位，再放进实操）`];
+}
+
 // 合约 2：「首次亮相必拆解」—— 本课正文首次引入的新命令若带参数，不可 0 拆解直接甩出
 function checkUnexplainedFlags(lecture, knownCommands) {
   const known = knownCommands instanceof Set ? knownCommands : new Set(BASE_SHELL_CMDS);
@@ -276,6 +293,7 @@ function lintSkillLesson(md, opts = {}) {
     // 合约 1 & 2：先教后考 + 首次亮相新参数必拆解
     errors.push(...checkTeachBeforeTest(lecture, opts.knownCommands));
     errors.push(...checkUnexplainedFlags(lecture, opts.knownCommands));
+    errors.push(...checkPracticeCommands(getSection(text, '实操任务'), lecture, opts.knownCommands));
   }
 
   if (/\/mnt\/[a-z]\//i.test(text)) {
@@ -420,6 +438,7 @@ Object.assign(lib_lint, {
   extractCommands,
   collectKnownCommands,
   checkTeachBeforeTest,
+  checkPracticeCommands,
   checkUnexplainedFlags,
   lintCardDrafts,
   lintSkillLesson,

@@ -176,6 +176,18 @@ test('0-Token lintCardDrafts rejects shallow check.sh/TODO task-shell cards and 
   assert.match(res.kept[0], /df -P/);
 });
 
+test('0-Token checkPracticeCommands catches untaught commands dropped cold into 实操任务', () => {
+  const bad = [
+    '## 读前问题\n1. Q',
+    '## 讲义\n用 `dpkg -S /usr/bin/ss`（`-S` 反查归属包）查询。\n> [!question]- ⏸ 自测\n> 用 `dpkg -S /usr/bin/ss`。',
+    "## 实操任务\n1. 运行 `dpkg-query -W -f='${Package}=${Version}\\n' nginx` 查看版本。",
+    '## 排障与扩展附录\n> [!note]- 速查',
+  ].join('\n\n');
+  const r = lint.lintSkillLesson(bad, { knownCommands: new Set(lint.BASE_SHELL_CMDS) });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.includes('实操任务') && e.includes('dpkg-query')));
+});
+
 test('real vault regression: patched Lesson 08 passes teach-before-test and flag-explanation gates', () => {
   const dir = 'E:/Obsidian_files/study-with-ai/学习/linux运维/章节';
   const l08Path = path.join(dir, '08-进程资源与信号.md');
