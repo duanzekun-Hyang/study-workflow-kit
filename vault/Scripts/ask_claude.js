@@ -113,6 +113,60 @@ function runClaude(prompt, cwd, S) {
   return S.AI.run(S, prompt, cwd, { edit: false, minutes: TIMEOUT_MINUTES, model: S.askModel, progressTitle: `${S.AI.label(S)} · 划线提问` });
 }
 
+function buildQaBaseName(unitNo, selection, stamp) {
+  // 严禁在文件名中使用 [ ]：Obsidian 双链 [[...]] 遇到方括号会直接截断失效
+  const prefix = unitNo ? `${String(unitNo).replace(/[\[\]]/g, '')}-` : '';
+  return `${prefix}${safeName(selection)} ${stamp}`;
+}
+
+// 阅读视图纯文本回写：自动避开围栏代码块、行内代码反引号 `...` 与表格分隔符
+function insertInlineMark(content, selection, filePath) {
+  const c = String(content || '');
+  const i = c.indexOf(selection);
+  if (i === -1) return { replaced: false, content: c };
+  const end = i + selection.length;
+  const link = `[[${filePath}|❓]]`;
+
+  // 1. 选区位于围栏代码块（```）内部：插到闭合围栏之后
+  const beforeAll = c.slice(0, i);
+  const fenceCount = (beforeAll.match(/^[ \t]*```/gm) || []).length;
+  if (fenceCount % 2 === 1) {
+    const closeM = c.slice(end).match(/^[ \t]*```[ \t]*$/m);
+    if (closeM) {
+      const pos = end + closeM.index + closeM[0].length;
+      return { replaced: true, content: `${c.slice(0, pos)}\n\n${linkLine(filePath)}${c.slice(pos)}` };
+    }
+  }
+
+  // 2. 选区位于单行反引号（行内代码）内部：跳到闭合反引号之外再插入，避免链接变成纯代码文字
+  const lineStart = c.lastIndexOf('\n', i - 1) + 1;
+  const lineEndIdx = c.indexOf('\n', end);
+  const lineEnd = lineEndIdx === -1 ? c.length : lineEndIdx;
+  const beforeOnLine = c.slice(lineStart, i);
+  const afterOnLine = c.slice(end, lineEnd);
+  const openTicks = (beforeOnLine.match(/`/g) || []).length;
+  const selTicks = (selection.match(/`/g) || []).length;
+  if ((openTicks + selTicks) % 2 === 1) {
+    const closeTick = afterOnLine.indexOf('`');
+    if (closeTick !== -1) {
+      const pos = end + closeTick + 1;
+      const lineText = c.slice(lineStart, lineEnd);
+      const useLink = /^\s*\|/.test(lineText) ? `[[${filePath}]]` : link;
+      return { replaced: true, content: `${c.slice(0, pos)} ${useLink}${c.slice(pos)}` };
+    }
+  }
+
+  // 3. 表格行：避免链接别名里的 | 拆坏表格列
+  if (/^\s*\|/.test(c.slice(lineStart, lineEnd))) {
+    return { replaced: true, content: `${c.slice(0, end)} [[${filePath}]]${c.slice(end)}` };
+  }
+
+  // 4. 常规文本或需独占一行
+  const glued = `${selection} ${link}`;
+  const own = `${selection.replace(/\s+$/, '')}\n\n${linkLine(filePath)}`;
+  return { replaced: true, content: c.slice(0, i) + (tailNeedsOwnLine(selection) ? own : glued) + c.slice(end) };
+}
+
 // 阅读视图里没有编辑器，直接写源文件：先尝试把选中文字替换成「原文 + ❓链接」，
 // 找不到（渲染文本和源码不完全一致）就在文件末尾追加一条提问记录。
 async function markInSource(app, sourceFile, selection, filePath) {
@@ -120,12 +174,10 @@ async function markInSource(app, sourceFile, selection, filePath) {
   const link = `[[${filePath}|❓]]`;
   let replaced = false;
   await app.vault.process(sourceFile, (c) => {
-    const i = c.indexOf(selection);
-    if (i === -1) return c;
+    const r = insertInlineMark(c, selection, filePath);
+    if (!r.replaced) return c;
     replaced = true;
-    const glued = `${selection} ${link}`;
-    const own = `${selection.replace(/\s+$/, '')}\n\n${linkLine(filePath)}`;
-    return c.slice(0, i) + (tailNeedsOwnLine(selection) ? own : glued) + c.slice(i + selection.length);
+    return r.content;
   });
   if (replaced) return 'inline';
   await app.vault.process(sourceFile, (c) => c.trimEnd() + `\n\n> 划线提问：${selection.replace(/\n/g, ' ')} ${link}\n`);
@@ -273,8 +325,7 @@ async function ask_claude(tp) {
   if (!app.vault.getAbstractFileByPath(saveFolder)) await app.vault.createFolder(saveFolder);
   const projectName = projectDir ? projectDir.split('/').pop() : '';
   const unitNo = (String(tp.file.title || '').match(/^(\d+)/) || [])[1] || '';
-  const prefix = unitNo ? `[${unitNo}] ` : '';
-  const base = `${saveFolder}/${prefix}${safeName(selection)} ${tp.date.now('YYYYMMDD-HHmmss')}`;
+  const base = `${saveFolder}/${buildQaBaseName(unitNo, selection, tp.date.now('YYYYMMDD-HHmmss'))}`;
   let filePath = base;
   for (let n = 2; app.vault.getAbstractFileByPath(`${filePath}.md`); n++) filePath = `${base}-${n}`;
 
@@ -370,4 +421,5 @@ async function ask_claude(tp) {
   return `${selection} [[${filePath}|❓]]`;
 }
 
+Object.assign(ask_claude, { safeName, buildQaBaseName, insertInlineMark, tailNeedsOwnLine });
 module.exports = ask_claude;
