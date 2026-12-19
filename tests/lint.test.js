@@ -158,7 +158,7 @@ test('0-Token teach-before-test & unexplained-flags guardrails catch untaught co
   const r = lint.lintSkillLesson(badLesson, { knownCommands: known });
   assert.equal(r.ok, false);
   assert.ok(r.errors.some((e) => e.includes('停一下自测 #1') && e.includes('vmstat') && e.includes('iostat') && e.includes('iotop')));
-  assert.ok(r.errors.some((e) => e.includes('`ps`') && e.includes('未做拆解')));
+  assert.ok(r.errors.some((e) => e.includes('`ps`') && e.includes('未逐项拆解')));
   // 已拆解的 top 与历史已学命令不应误报
   assert.ok(!r.errors.some((e) => e.includes('`top`')));
 });
@@ -186,6 +186,30 @@ test('0-Token checkPracticeCommands catches untaught commands dropped cold into 
   const r = lint.lintSkillLesson(bad, { knownCommands: new Set(lint.BASE_SHELL_CMDS) });
   assert.equal(r.ok, false);
   assert.ok(r.errors.some((e) => e.includes('实操任务') && e.includes('dpkg-query')));
+});
+
+test('0-Token checkDemoPrereqs catches demo bash blocks using ~/practice/NN without prior mkdir', () => {
+  const bad = [
+    '## 读前问题\n1. Q',
+    '## 讲义\n`tar -czf`（`-c` 创建、`-z` 压缩、`-f` 指定包名）。\n```bash\ntar -czf ~/practice/10/demo.tar.gz -C ~/practice/10 src\n```\n> [!question]- ⏸ 自测\n> `tar -czf`',
+    '## 实操任务\n1. 做实验',
+    '## 排障与扩展附录\n> [!note]- 速查',
+  ].join('\n\n');
+  const r = lint.lintSkillLesson(bad, { knownCommands: new Set(lint.BASE_SHELL_CMDS) });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.includes('~/practice/10') && e.includes('mkdir')));
+});
+
+test('0-Token checkUnexplainedFlags enforces case-sensitive per-command scope (tar -c cannot cover sha256sum -c)', () => {
+  const bad = [
+    '## 读前问题\n1. Q',
+    '## 讲义\n主角 `tar`：`-c` 创建归档，`-z` gzip 压缩，`-f` 文件名，`-C` 切目录。\n\n另一个工具 `sha256sum` 生成指纹。\n```bash\nmkdir -p ~/practice/10/src\ntar -czf ~/practice/10/a.tar.gz -C ~/practice/10 src\nsha256sum -c ~/practice/10/a.sha256\n```\n> [!question]- ⏸ 自测\n> 用 `sha256sum -c`',
+    '## 实操任务\n1. 做实验',
+    '## 排障与扩展附录\n> [!note]- 速查',
+  ].join('\n\n');
+  const r = lint.lintSkillLesson(bad, { knownCommands: new Set(lint.BASE_SHELL_CMDS) });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.includes('`sha256sum`') && e.includes('-c')));
 });
 
 test('real vault regression: patched Lesson 08 passes teach-before-test and flag-explanation gates', () => {

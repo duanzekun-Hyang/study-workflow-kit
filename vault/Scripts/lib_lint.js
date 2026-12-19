@@ -201,10 +201,43 @@ function checkPracticeCommands(practice, lecture, knownCommands) {
   return [`「## 实操任务」空降了讲义与前序课程从未教过的新命令：${missing.join('、')}（初学者无法凭空猜出用法，请先在「## 讲义」中讲清用途、参数与必需参数位，再放进实操）`];
 }
 
-// 合约 2：「首次亮相必拆解」—— 本课正文首次引入的新命令若带参数，不可 0 拆解直接甩出
+// 合约 1C：「示范命令前置自洽」—— 讲义可执行 bash 块引用 ~/practice/<NN>/... 前必须先建立目录
+function checkDemoPrereqs(lecture) {
+  const errors = [];
+  const blocks = [...String(lecture || '').replace(/\r/g, '').matchAll(/```(?:bash|sh)\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const createdDirs = new Set();
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const lines = blocks[bi].split('\n');
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      // 记录本行及此前创建的 ~/practice/<NN> 目录
+      const mkMatches = line.matchAll(/mkdir\s+(?:-[A-Za-z]+\s+)*([^;&|]+)/g);
+      for (const m of mkMatches) {
+        for (const p of m[1].matchAll(/(?:~|\$HOME)\/practice\/(\d+)/g)) {
+          createdDirs.add(p[1].replace(/^0+/, '') || '0');
+        }
+      }
+      // 跳过只检查存在与否的命令或纯粹赋值/注释
+      if (/^mkdir\b/.test(line)) continue;
+      // 检查是否读写了 ~/practice/<NN>/...
+      const used = [...line.matchAll(/(?:~|\$HOME)\/practice\/(\d+)(?:\/[^\s"'`;&|)]*)?/g)];
+      for (const u of used) {
+        const key = u[1].replace(/^0+/, '') || '0';
+        if (!createdDirs.has(key)) {
+          errors.push(`「## 讲义」示范代码块 #${bi + 1} 直接使用了 ~/practice/${u[1]}（\`${line.slice(0, 60)}\`），但此前尚未出现 \`mkdir -p ~/practice/${u[1]}\` 及样本文件准备命令（直接复制执行会报 No such file or directory）`);
+          createdDirs.add(key); // 同一目录只报一次
+        }
+      }
+    }
+  }
+  return errors;
+}
+
+// 合约 2：「首次亮相必拆解」—— 严格区分大小写 + 局部段落绑定 (命令, 参数) 二元组核销
+// 彻底杜绝 tar -c 顶替 sha256sum -c，或 -C 顶替 -c！
 function checkUnexplainedFlags(lecture, knownCommands) {
   const known = knownCommands instanceof Set ? knownCommands : new Set(BASE_SHELL_CMDS);
-  // 去掉折叠自测框，只检查讲义教学正文
   const teachingLines = [];
   const lines = String(lecture || '').replace(/\r/g, '').split('\n');
   for (let i = 0; i < lines.length; i++) {
@@ -215,7 +248,8 @@ function checkUnexplainedFlags(lecture, knownCommands) {
     teachingLines.push(lines[i]);
   }
   const teaching = teachingLines.join('\n');
-  // 收集本课新命令及其出现的标志
+
+  // 收集本课首次引入的新命令及其出现的参数
   const cmdFlags = new Map();
   for (const item of extractCommands(teaching)) {
     if (BASE_SHELL_CMDS.has(item.cmd) || known.has(item.cmd)) continue;
@@ -225,32 +259,53 @@ function checkUnexplainedFlags(lecture, knownCommands) {
   }
   if (!cmdFlags.size) return [];
 
-  // 构建“纯解释文本”：把完整命令调用（cmd + 后续参数）抹掉，只保留散文和单独引用的选项（如 `-b`、`--sort`、`aux`）
-  const explainText = teaching
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`\n]+)`/g, (full, inner) => {
-      const parsed = parseCommandSnippet(inner);
-      return parsed.length ? ' ' : full;
-    });
+  // 构建“命令局部作用域”：只取包含 cmd 名字的非代码行（及其紧邻 ±1 行且不跨越空行/代码块），严格区分大小写检查
+  const escapeFlag = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hasFlagStrict = (text, fl) => {
+    // 兼容 -n1 解释 -n 的写法，同时严格区分大小写（-C !== -c）
+    const pat = /^-[a-zA-Z]$/.test(fl) ? `${escapeFlag(fl)}\\d*` : escapeFlag(fl);
+    return new RegExp(`(?<![A-Za-z0-9_-])${pat}(?![A-Za-z0-9_-])`).test(text);
+  };
 
   const errors = [];
   for (const [cmd, flagSet] of cmdFlags.entries()) {
+    const cmdRe = new RegExp(`(?<![A-Za-z0-9_-])${escapeFlag(cmd)}(?![A-Za-z0-9_-])`);
+    const winLineIdx = new Set();
+    let inFence = false;
+    for (let i = 0; i < teachingLines.length; i++) {
+      if (/^\s*```/.test(teachingLines[i])) { inFence = !inFence; continue; }
+      if (inFence) continue; // 严禁在代码块内部构建“解释作用域”，防止同块里 tar 的说明串到 sha256sum
+      if (!cmdRe.test(teachingLines[i])) continue;
+      winLineIdx.add(i);
+      for (let j = i + 1; j < teachingLines.length && j <= i + 3; j++) {
+        if (!teachingLines[j].trim() || /^\s*```/.test(teachingLines[j])) break;
+        winLineIdx.add(j);
+      }
+      if (i > 0 && teachingLines[i - 1].trim() && !/^\s*```/.test(teachingLines[i - 1])) {
+        winLineIdx.add(i - 1);
+      }
+    }
+    const localExplain = [...winLineIdx].sort((a, b) => a - b)
+      .map((idx) => teachingLines[idx]).join('\n')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`([^`\n]+)`/g, (full, inner) => (parseCommandSnippet(inner).length ? ' ' : full));
+
     const flags = [...flagSet];
-    const explained = flags.some((f) => {
-      if (hasWord(explainText, f)) return true;
-      // 支持组合短参数按单字母拆解（如 `-bn` → `-b` 与 `-n`）
+    const missingFlags = [];
+    for (const f of flags) {
+      if (hasFlagStrict(localExplain, f)) continue;
       if (/^-[a-zA-Z]{2,}$/.test(f)) {
+        // 组合短参数（如 -czf / -avz / -fsS）：要求每个字母都在本命令的局部说明窗口中解释过
         const letters = f.slice(1).split('');
-        return letters.some((ch) => hasWord(explainText, `-${ch}`));
+        if (letters.every((ch) => hasFlagStrict(localExplain, `-${ch}`))) continue;
       }
-      // 支持 BSD 参数按单字母拆解（如 `aux` → `a`/`u`/`x`）
       if (/^[a-z]{2,4}$/.test(f)) {
-        return f.split('').every((ch) => new RegExp(`\`${ch}\`|\\b${ch}\\b`).test(explainText));
+        if (f.split('').every((ch) => new RegExp(`\`${ch}\`|\\b${ch}\\b`).test(localExplain))) continue;
       }
-      return false;
-    });
-    if (!explained) {
-      errors.push(`本课首次引入的新命令 \`${cmd}\` 带了参数（${flags.join('、')}）但正文未做拆解（请保留原有叙事，仅在首次出现处用括号微创拆解参数含义）`);
+      missingFlags.push(f);
+    }
+    if (missingFlags.length) {
+      errors.push(`本课首次引入的新命令 \`${cmd}\` 带了参数（${missingFlags.join('、')}）但该命令局部说明中未逐项拆解（严格区分大小写，不允许其他命令的参数顶包）`);
     }
   }
   return errors;
@@ -290,10 +345,17 @@ function lintSkillLesson(md, opts = {}) {
     if (codeBlocks.some((b) => b.split('\n').length > 14)) {
       warnings.push('「## 讲义」开头出现超过 12 行的长代码块，请核对是否提前抄了实操步骤');
     }
-    // 合约 1 & 2：先教后考 + 首次亮相新参数必拆解
+    // 合约 1 & 2：先教后考 + 示范前置自洽 + 局部二元组新参数拆解 + 实操不空降
     errors.push(...checkTeachBeforeTest(lecture, opts.knownCommands));
+    errors.push(...checkDemoPrereqs(lecture));
     errors.push(...checkUnexplainedFlags(lecture, opts.knownCommands));
     errors.push(...checkPracticeCommands(getSection(text, '实操任务'), lecture, opts.knownCommands));
+  }
+
+  // 检测 frontmatter 后首行乱码（如 b'm所属：）
+  const bodyAfterFm = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+  if (/^[a-z0-9'"]+(?=所属：)/i.test(bodyAfterFm)) {
+    errors.push(`正文开头疑似残留乱码前缀：${bodyAfterFm.split('\n')[0].slice(0, 20)}`);
   }
 
   if (/\/mnt\/[a-z]\//i.test(text)) {
@@ -438,6 +500,7 @@ Object.assign(lib_lint, {
   extractCommands,
   collectKnownCommands,
   checkTeachBeforeTest,
+  checkDemoPrereqs,
   checkPracticeCommands,
   checkUnexplainedFlags,
   lintCardDrafts,
