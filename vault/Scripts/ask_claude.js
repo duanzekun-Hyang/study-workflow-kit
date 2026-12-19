@@ -291,6 +291,16 @@ async function ask_claude(tp) {
       } else {
         await app.vault.process(existing, (c) => `${c.trimEnd()}\n\n### 补充出处（${tp.date.now('YYYY-MM-DD')}）\n${embedLine}\n${ownNote && ownNote.trim() ? `- ${ownNote.trim()}\n` : ''}`);
       }
+      // 单一真源同步：若项目存在 概念词表.md 且尚未收录该概念，自动补录一行，防止成为孤儿概念页
+      const dictPath = projectDir ? `${projectDir}/概念词表.md` : '概念词表.md';
+      const dictFile = app.vault.getAbstractFileByPath(dictPath);
+      if (dictFile) {
+        await app.vault.process(dictFile, (c) => {
+          if (new RegExp(`^\\|\\s*${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\|`, 'm').test(c)) return c;
+          const def = (ownNote && ownNote.trim()) ? ownNote.trim().replace(/\|/g, '/') : '（待补充一句话定义）';
+          return `${c.trimEnd()}\n| ${cleanName} | ${cleanName} | ${unitNo || ''} | ${def} |\n`;
+        });
+      }
       const curFile = app.vault.getAbstractFileByPath(tp.file.path(true));
       if (curFile) {
         await app.vault.process(curFile, (c) => {

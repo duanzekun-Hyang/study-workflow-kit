@@ -3330,8 +3330,9 @@ async function runAction(app, Notice, tp, action, ctx, file) {
         const enMd = await app.vault.adapter.read(enRel).catch(() => '');
         return enMd ? LINT.lintBilingual(enMd, md) : null;
       }
+      const curUnit = Number((targetRel.split('/').pop().match(/^(\d+)/) || [])[1]) || 999;
+      let knownCommands;
       if (ctx.skill) {
-        const curUnit = Number((targetRel.split('/').pop().match(/^(\d+)/) || [])[1]) || 999;
         const chPrefix = rel('章节/');
         const prevFiles = app.vault.getMarkdownFiles().filter((f) => {
           if (!f.path.startsWith(chPrefix) || f.path === targetRel) return false;
@@ -3339,22 +3340,23 @@ async function runAction(app, Notice, tp, action, ctx, file) {
           return Number.isFinite(u) && u < curUnit;
         });
         const prevMds = await Promise.all(prevFiles.map((f) => app.vault.cachedRead(f).catch(() => '')));
-        const knownCommands = typeof LINT.collectKnownCommands === 'function' ? LINT.collectKnownCommands(prevMds) : undefined;
-        const res = LINT.lintSkillLesson(md, { vaultPaths, knownCommands });
-        // 0-Token 概念词表完备性门禁：若存在 概念词表.md，确保新课已录入本课核心概念（防主角缺席、配角霸榜）
-        const dictRel = rel('概念词表.md');
-        if (INDEX && Number.isFinite(curUnit) && curUnit < 999 && await app.vault.adapter.exists(dictRel)) {
-          const dt = await app.vault.adapter.read(dictRel).catch(() => '');
-          const u2 = String(curUnit).padStart(2, '0');
-          const hasHome = INDEX.parseDictionary(dt).some((c) => c.unit === u2);
-          if (!hasHome) {
-            res.errors.push(`「${dictRel}」尚未录入第 ${u2} 课的 3～5 个核心概念（请在 ${dictRel} 表格末尾追加本课主讲概念，格式 | 概念 | 匹配词 | ${u2} | 一句话定义 |）`);
-            res.ok = false;
-          }
-        }
-        return res;
+        knownCommands = typeof LINT.collectKnownCommands === 'function' ? LINT.collectKnownCommands(prevMds) : undefined;
       }
-      return LINT.lintBookChapter(md, { vaultPaths, isSkim: ctx.nextPlan === '略读' });
+      const res = ctx.skill
+        ? LINT.lintSkillLesson(md, { vaultPaths, knownCommands })
+        : LINT.lintBookChapter(md, { vaultPaths, isSkim: ctx.nextPlan === '略读' });
+      // 0-Token 概念词表完备性门禁（技能与读书模式共用）：若存在 概念词表.md，确保新课/新章已录入本单元核心概念
+      const dictRel = rel('概念词表.md');
+      if (INDEX && Number.isFinite(curUnit) && curUnit < 999 && await app.vault.adapter.exists(dictRel)) {
+        const dt = await app.vault.adapter.read(dictRel).catch(() => '');
+        const u2 = String(curUnit).padStart(2, '0');
+        const hasHome = INDEX.parseDictionary(dt).some((c) => c.unit === u2);
+        if (!hasHome) {
+          res.errors.push(`「${dictRel}」尚未录入第 ${u2} ${ctx.unit}的 3～5 个核心概念（请在 ${dictRel} 表格末尾追加本单元主讲概念，格式 | 概念 | 匹配词 | ${u2} | 一句话定义 |）`);
+          res.ok = false;
+        }
+      }
+      return res;
     };
     let lr = await lintOnce();
     if (lr && !lr.ok) {
