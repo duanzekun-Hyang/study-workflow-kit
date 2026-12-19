@@ -434,6 +434,41 @@ function decideNext(info) {
   return { kind: 'done', label: `全部${U}都学过了` + (skill ? '，按 项目/任务书.md 做一次项目复盘、补齐交付物' : '') };
 }
 
+// 答题意图分类：精准区分「求提示（stuck）」「提前结束（end）」与「正常回答（normal）」。
+// 规则：
+//   - 显式求助短语（卡住了 / 没思路 / 看答案）允许后接思路，判 stuck；
+//   - 否定词（不会 / 不知道 / 不懂 / 忘了 / 不清楚 / ?）仅在整行或整个小问**只写了这些词**时判 stuck，
+//     防止把「不会导致 nginx 自动重启，因为…」这类正常否定回答误判成「不会做」！
+const EXPLICIT_STUCK_RE = /^(卡住了?|没思路|看答案)(?:[，,。！!：:\s]|$)/;
+const BARE_STUCK_RE = /^(?:[?？]+|不会做?|真不会|不知道|不懂|忘了|不清楚|记不清了?)[。.！!？?~～\s]*$/;
+const END_ANSWER_RE = /^结束[。.！!？?\s]*$/;
+
+function isStuckText(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  return EXPLICIT_STUCK_RE.test(t) || BARE_STUCK_RE.test(t);
+}
+
+function classifyAnswer(answer, kind = '') {
+  const raw = String(answer || '').replace(/\r/g, '').trim();
+  if (!raw) return { answerKind: 'empty', stuckParts: [] };
+  if (END_ANSWER_RE.test(raw)) return { answerKind: 'end', stuckParts: [] };
+  if (kind === '费曼') return { answerKind: 'normal', stuckParts: [] };
+  // 去掉围栏代码块，避免代码里的注释或数字列表触发误判
+  const prose = raw.replace(/```[\s\S]*?```/g, '').trim();
+  const lines = prose.split('\n').map((l) => l.trim()).filter(Boolean);
+  const stuckParts = [];
+  for (const line of lines) {
+    const m = line.match(/^(\d+)[.、)）]\s*(.*)$/);
+    if (m && isStuckText(m[2])) stuckParts.push(Number(m[1]));
+  }
+  const wholeNoPrefix = prose.replace(/^\d+[.、)）]\s*/, '').trim();
+  const firstLine = (lines[0] || '').replace(/^\d+[.、)）]\s*/, '').trim();
+  const wholeStuck = EXPLICIT_STUCK_RE.test(firstLine) || BARE_STUCK_RE.test(wholeNoPrefix);
+  const answerKind = (wholeStuck || stuckParts.length) ? 'stuck' : 'normal';
+  return { answerKind, stuckParts };
+}
+
 function lib_core() { return lib_core; }
 Object.assign(lib_core, {
   JUDGE,
@@ -466,5 +501,7 @@ Object.assign(lib_core, {
   dueReviews,
   summaryWritten,
   decideNext,
+  isStuckText,
+  classifyAnswer,
 });
 module.exports = lib_core;

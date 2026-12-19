@@ -66,13 +66,17 @@ function fenceEndLine(editor, line) {
   for (let i = line + 1; i < editor.lineCount(); i++) if (/^\s*```\s*$/.test(editor.getLine(i))) return i;
   return editor.lineCount() - 1;
 }
-// 选区是否在行内代码（单个反引号）里：前面有未闭合的反引号，后面有闭合的
+// 选区是否在行内代码（单个反引号）里：前面与选区合计有未闭合的反引号，且后面有闭合的
 function inInlineCode(editor) {
   const from = editor.getCursor('from');
+  const to = editor.getCursor('to');
+  if (from.line !== to.line) return false;
   const line = editor.getLine(from.line);
   const before = line.slice(0, from.ch);
-  const after = line.slice(from.ch);
-  if ((before.match(/`/g) || []).length % 2 === 0) return false;
+  const sel = line.slice(from.ch, to.ch);
+  const after = line.slice(to.ch);
+  const ticks = ((before + sel).match(/`/g) || []).length;
+  if (ticks % 2 === 0) return false;
   return /`/.test(after);
 }
 

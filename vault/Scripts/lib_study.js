@@ -23,7 +23,7 @@ let JUDGE, JUDGE_SCORE, isNone, isEmpty, notShellEnv, addDays, daysBetween, fmtS
   parseQuizResults, scoreOf, parseEndSections, parseReviewDays, settleProgressText,
   skipDueReviews, parseSkippedReviews, splitCardAnswer, extractCheckMistakes,
   collectLessonWeakness, parseProgressRows, parseBlueprintRows, targetUnitNo,
-  dueReviews, summaryWritten, decideNext;
+  dueReviews, summaryWritten, decideNext, classifyAnswer;
 function loadCore(app) {
   const tpl = app && app.plugins && app.plugins.plugins && app.plugins.plugins['templater-obsidian'];
   const folder = (tpl && tpl.settings && tpl.settings.user_scripts_folder) || 'Scripts';
@@ -37,7 +37,7 @@ function loadCore(app) {
     parseQuizResults, scoreOf, parseEndSections, parseReviewDays, settleProgressText,
     skipDueReviews, parseSkippedReviews, splitCardAnswer, extractCheckMistakes,
     collectLessonWeakness, parseProgressRows, parseBlueprintRows, targetUnitNo,
-    dueReviews, summaryWritten, decideNext,
+    dueReviews, summaryWritten, decideNext, classifyAnswer,
   } = CORE);
   return CORE;
 }
@@ -128,7 +128,7 @@ async function loadSettings(app) {
 }
 
 const PROJECT_MARK = 'CLAUDE.md';
-const VERSION = 'v3.18.1';
+const VERSION = 'v3.20.5';
 const PREP_FILE = '准备.md';
 const BRIEF_FILE = '项目/任务书.md';
 const ANSWER_RE = /\*\*我的回答[^*\n]*\*\*/g;
@@ -1733,7 +1733,7 @@ async function buildPanelMd(app, ctx) {
     '', '## 最近消息', '',
     msg.length ? msg.map((l) => `- ${l.replace(/^## /, '')}`).join('\n') : '（还没有）',
     ...(skill
-      ? ['', '## 项目交付物', '', brief ? '见 [[项目/任务书]]' : '还没生成任务书：按 Ctrl+Shift+S →「⋯ 更多 → 🧭 生成路线图」时补全', '']
+      ? ['', '## 项目交付物', '', brief ? `见 [[${rel('项目/任务书')}]]` : '还没生成任务书：按 Ctrl+Shift+S →「⋯ 更多 → 🧭 生成路线图」时补全', '']
       : ['', '## 阅读蓝图', '', bpSummary || '还没生成阅读蓝图：按 Ctrl+Shift+S →「⋯ 更多 → 🧭 生成阅读蓝图」', '']),
   ].filter((x) => x !== null).join('\n');
   return out;
@@ -3074,19 +3074,15 @@ async function prepareSubmit(tp, app, Notice, file) {
   if (/⏳ (第 \d+ 题批改中|学生正在想问题)/.test(after)) { new Notice('这一题已经提交过了，正在批改'); return null; }
   const answer = stripTemplate(after);
   if (!answer) { new Notice('先在最后一个「我的回答」下面写好回答（卡住了就写“卡住了”+思路）'); return null; }
+  const kind = ((app.metadataCache.getFileCache(file) || {}).frontmatter || {}).kind || '';
+  const { answerKind, stuckParts } = classifyAnswer(answer, kind);
   const blanks = blankParts(after);
-  if (blanks.length && !END_RE.test(answer) && !STUCK_RE.test(answer.replace(/^\d+[.、)）]\s*/, ''))) {
+  if (blanks.length && answerKind === 'normal') {
     const go = await tp.system.suggester([`还有 ${blanks.join('、')} 没写，回去补`, '就这样提交（没写的算没答）'], [false, true], false, `${blanks.join('、')} 还空着`);
     if (!go) return null;
   }
   const heads = [...content.slice(0, last.index).matchAll(/^## 第\s*(\d+)\s*题/gm)];
   const qno = heads.length ? heads[heads.length - 1][1] : String(heads.length + 1);
-  const firstLine = answer.split('\n')[0].trim().replace(/^\d+[.、)）]\s*/, '');
-  const kind = ((app.metadataCache.getFileCache(file) || {}).frontmatter || {}).kind || '';
-  // 某个小问后面只写了「?」「不会」「卡住了」：这一小问求提示，整题先不判
-  const stuckParts = kind === '费曼' ? [] : answer.split('\n').map((l) => l.trim().match(/^(\d+)[.、)）]\s*(.*)$/))
-    .filter((m) => m && /^(?:[?？]+|不会|不知道|卡住了?|没思路)/.test(m[2].trim())).map((m) => Number(m[1]));
-  const answerKind = END_RE.test(answer) ? 'end' : (kind !== '费曼' && (STUCK_RE.test(firstLine) || stuckParts.length)) ? 'stuck' : 'normal';
   let confidence = '';
   if (answerKind === 'normal' && kind !== '费曼') {
     confidence = await pickConfidence(tp, qno);
