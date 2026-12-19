@@ -2076,6 +2076,7 @@ OPEN: 资料/<书名>/<原文名>-双语.md`,
      · 不要写「我的实操记录」「我的总结」的内容。
    - 读前问题里至少一个要覆盖进度.md 中和本${ctx.unit}相关的「待巩固」薄弱点（如果有）。
 4. 进度.md：这一${ctx.unit}状态改为「读前」，学习日志加一行。
+5. 如果项目根目录存在 \`概念词表.md\`，务必在表格末尾追加本${ctx.unit}的 **3～5 个核心新概念**（格式 \`| 概念 | 匹配词（逗号分隔） | 两位序号 | 一句话定义 |\`，不要重复已有概念），以便脚本立刻建立本${ctx.unit}的「概念词典」与错题索引。
 输出：2～4 行说明（这一${ctx.unit}学什么、先花 2 分钟在读前问题下写猜测、读的时候不懂就划线按 Ctrl+Shift+A），最后一行单独写：
 OPEN: 章节/<文件名>.md
 
@@ -3343,7 +3344,19 @@ async function runAction(app, Notice, tp, action, ctx, file) {
         });
         const prevMds = await Promise.all(prevFiles.map((f) => app.vault.cachedRead(f).catch(() => '')));
         const knownCommands = typeof LINT.collectKnownCommands === 'function' ? LINT.collectKnownCommands(prevMds) : undefined;
-        return LINT.lintSkillLesson(md, { vaultPaths, knownCommands });
+        const res = LINT.lintSkillLesson(md, { vaultPaths, knownCommands });
+        // 0-Token 概念词表完备性门禁：若存在 概念词表.md，确保新课已录入本课核心概念（防主角缺席、配角霸榜）
+        const dictRel = rel('概念词表.md');
+        if (INDEX && Number.isFinite(curUnit) && curUnit < 999 && await app.vault.adapter.exists(dictRel)) {
+          const dt = await app.vault.adapter.read(dictRel).catch(() => '');
+          const u2 = String(curUnit).padStart(2, '0');
+          const hasHome = INDEX.parseDictionary(dt).some((c) => c.unit === u2);
+          if (!hasHome) {
+            res.errors.push(`「${dictRel}」尚未录入第 ${u2} 课的 3～5 个核心概念（请在 ${dictRel} 表格末尾追加本课主讲概念，格式 | 概念 | 匹配词 | ${u2} | 一句话定义 |）`);
+            res.ok = false;
+          }
+        }
+        return res;
       }
       return LINT.lintBookChapter(md, { vaultPaths, isSkim: ctx.nextPlan === '略读' });
     };
